@@ -227,7 +227,7 @@ async function evalSample(sample: Sample, providerOpts: ProviderOptions, faults:
 
   const base = buildProvider(providerOpts);
   const injector = faults ? new FaultInjectingProvider(base, hash(sample.id)) : null;
-  const provider = new ResilientProvider(injector ?? base, { logger: e => usage.push(e), timeoutMs: 120_000, maxRetries: 3, maxRetryAfterMs: 90_000, freeTier: isFreeTier(providerOpts) });
+  const provider = new ResilientProvider(injector ?? base, { logger: e => usage.push(e), timeoutMs: 60_000, maxRetries: 3, maxRetryAfterMs: 90_000, freeTier: isFreeTier(providerOpts) });
   const service = new AiImportService(provider, db, () => new Date(`${EVAL_TODAY}T12:00:00`));
 
   const result: SampleResult = {
@@ -299,9 +299,9 @@ async function evalSample(sample: Sample, providerOpts: ProviderOptions, faults:
 
 interface QuestionResult { id: string; question: string; expectedTool: string | null; gotTool: string | null; toolCorrect: boolean; expectedValue: number | null; gotValue: number | null; resultCorrect: boolean; answer: string }
 
-async function evalQuestions(providerOpts: ProviderOptions, usage: UsageLogEntry[]): Promise<QuestionResult[]> {
+async function evalQuestions(providerOpts: ProviderOptions, usage: UsageLogEntry[], only?: string[]): Promise<QuestionResult[]> {
   const { transactions } = JSON.parse(fs.readFileSync(path.join(here, 'nl', 'ledger.json'), 'utf8')) as { transactions: LedgerTxn[] };
-  const questions = JSON.parse(fs.readFileSync(path.join(here, 'nl', 'questions.json'), 'utf8')) as NlQuestion[];
+  const questions = (JSON.parse(fs.readFileSync(path.join(here, 'nl', 'questions.json'), 'utf8')) as NlQuestion[]).filter(q => !only || only.includes(q.id));
   const db = freshDb();
   const finance = new FinanceService(db);
   const savings = finance.createAccount({ userId: USER, name: 'HDFC Savings', type: 'savings', openingBalance: OPENING.savings })!;
@@ -315,7 +315,7 @@ async function evalQuestions(providerOpts: ProviderOptions, usage: UsageLogEntry
     finance.createTransaction({ userId: USER, accountId: t.account === 'savings' ? savings.id : wallet.id, type: t.type, amount: t.amount, date: t.date, merchantName: t.merchant, categoryId: t.categoryId });
   }
 
-  const provider = new ResilientProvider(buildProvider(providerOpts), { logger: e => usage.push(e), timeoutMs: 120_000, maxRetries: 3, maxRetryAfterMs: 90_000, freeTier: isFreeTier(providerOpts) });
+  const provider = new ResilientProvider(buildProvider(providerOpts), { logger: e => usage.push(e), timeoutMs: 60_000, maxRetries: 3, maxRetryAfterMs: 90_000, freeTier: isFreeTier(providerOpts) });
   const out: QuestionResult[] = [];
   for (const q of questions) {
     let res;
@@ -363,7 +363,7 @@ export interface EvalSummary {
   tokens: { input: number; output: number; costMicroUsd: number; listPriceMicroUsd: number; calls: number; liveCalls: number; cacheHits: number; avgLatencyMs: number };
 }
 
-export async function runEval(opts: { provider: string; faults: boolean; skipNl?: boolean; cache?: boolean; rpm?: number }) {
+export async function runEval(opts: { provider: string; faults: boolean; skipNl?: boolean; cache?: boolean; rpm?: number; sampleIds?: string[]; questionIds?: string[] }) {
   const providerOpts: ProviderOptions = {
     name: opts.provider,
     cache: opts.cache ?? true,
@@ -372,14 +372,15 @@ export async function runEval(opts: { provider: string; faults: boolean; skipNl?
   cacheStats.hits = 0;
   cacheStats.live = 0;
   const samples = fs.readdirSync(path.join(here, 'samples')).filter(f => f.endsWith('.json')).sort()
-    .map(f => JSON.parse(fs.readFileSync(path.join(here, 'samples', f), 'utf8')) as Sample);
+    .map(f => JSON.parse(fs.readFileSync(path.join(here, 'samples', f), 'utf8')) as Sample)
+    .filter(s => !opts.sampleIds || opts.sampleIds.includes(s.id));
   const usage: UsageLogEntry[] = [];
   const results: SampleResult[] = [];
   for (const s of samples) {
     results.push(await evalSample(s, providerOpts, opts.faults, usage));
     if (opts.provider !== 'offline') process.stderr.write(`  ${s.id}: ${results[results.length - 1].error ?? 'ok'}\n`);
   }
-  const questions = opts.skipNl ? [] : await evalQuestions(providerOpts, usage);
+  const questions = opts.skipNl ? [] : await evalQuestions(providerOpts, usage, opts.questionIds);
   const model = buildBaseProvider(opts.provider as ProviderName).model;
 
   const sum = (f: (r: SampleResult) => number) => results.reduce((a, r) => a + f(r), 0);
@@ -474,12 +475,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     console.error(`${keyVar} is not set (and no recorded responses to replay). Get a free Gemini key at https://aistudio.google.com/apikey`);
     process.exit(2);
   }
-  runEval({ provider, faults, cache, rpm }).then(run => {
+  // --samples a,b and --questions q01,q02 run a subset (results file gets a -subset suffix)
+  const list = (flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1].split(',') : undefined);
+  const sampleIds = list('--samples');
+  const questionIds = list('--questions');
+  runEval({ provider, faults, cache, rpm, sampleIds, questionIds }).then(run => {
     const md = render(run);
     console.log(md);
     const dir = path.join(here, 'results');
     fs.mkdirSync(dir, { recursive: true });
-    const base = `${provider}${faults ? '-faults' : ''}`;
+    const base = `${provider}${faults ? '-faults' : ''}${sampleIds || questionIds ? '-subset' : ''}`;
     fs.writeFileSync(path.join(dir, `${base}.md`), md + '\n');
     fs.writeFileSync(path.join(dir, `${base}.json`), JSON.stringify(run, null, 2) + '\n');
     if (run.summary.unreconciledPostings > 0) process.exitCode = 1;

@@ -85,7 +85,10 @@ function mapError(err: unknown): ProviderError {
   if (err instanceof ProviderError) return err;
   if (err instanceof ApiError) {
     const status = err.status;
-    const retryable = status === 408 || status === 429 || status >= 500;
+    // A genuine unknown model returns a NOT_FOUND JSON body. Under load the free
+    // tier also answers 404 with an empty body for models that exist; retry those.
+    const transient404 = status === 404 && !/not.?found/i.test(err.message);
+    const retryable = status === 408 || status === 429 || status >= 500 || transient404;
     return new ProviderError(err.message, retryable, status, status === 429 ? retryDelayMs(err.message) : undefined);
   }
   if (err instanceof Error && err.name === 'AbortError') return new ProviderError('Request aborted (timeout)', true);

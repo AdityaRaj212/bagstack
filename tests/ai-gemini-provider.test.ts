@@ -70,6 +70,12 @@ describe('GeminiProvider', () => {
     expect(err).toBeInstanceOf(ProviderError);
     expect(err).toMatchObject({ retryable: true, status: 429, retryAfterMs: 17_000 });
 
+    // Overload sometimes surfaces as an empty-body 404; a real unknown model says NOT_FOUND
+    const { client: empty404 } = fakeClient([new ApiError({ message: 'got status: 404 . ', status: 404 })]);
+    await expect(new GeminiProvider('m', empty404).generateStructured(extractReq)).rejects.toMatchObject({ retryable: true });
+    const { client: real404 } = fakeClient([new ApiError({ message: '{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}', status: 404 })]);
+    await expect(new GeminiProvider('m', real404).generateStructured(extractReq)).rejects.toMatchObject({ retryable: false });
+
     const { client: c400 } = fakeClient([new ApiError({ message: 'bad schema', status: 400 })]);
     await expect(new GeminiProvider('m', c400).generateStructured(extractReq)).rejects.toMatchObject({ retryable: false, status: 400 });
   });
