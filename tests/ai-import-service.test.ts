@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { initSchema, seedDefaultCategories } from '../src/lib/db';
 import { FinanceService } from '../src/lib/finance-service';
 import { AiImportService } from '../src/lib/ai/import-service';
+import { OfflineProvider } from '../src/lib/ai/offline-provider';
 import type { LlmProvider, ProviderResult, StructuredRequest, ToolCall } from '../src/lib/ai/provider';
 import type { Extraction } from '../src/lib/ai/schemas';
 
@@ -88,6 +89,23 @@ describe('AiImportService', () => {
     expect(finance.getAccountById(accountId, userId)!.current_balance).toBe(1000000 - 45000 + 500000);
     // Confirming the same row twice is a no-op
     expect(service.confirm(userId, batch.id, [batch.rows[0].id]).posted).toBe(0);
+  });
+
+  it('imports a credit card statement and moves the amount owed to the closing balance', async () => {
+    const card = finance.createAccount({ userId, name: 'Card', type: 'credit_card', openingBalance: 100000 })!.id;
+    const text = [
+      'Previous Balance: 1,000.00',
+      '02/05/2026  AMAZON              500.00 Dr',
+      '05/05/2026  PAYMENT RECEIVED    200.00 Cr',
+      'Total Amount Due: 1,300.00',
+      'Minimum Amount Due: 65.00',
+    ].join('\n');
+    const service = new AiImportService(new OfflineProvider(), db, now);
+    const batch = await service.extract(userId, { accountId: card, kind: 'statement', source: { format: 'text', text } });
+    expect(batch.reconciliation).toEqual({ status: 'balanced', diff: 0 });
+    // confirm() re-validates, so this also covers the convention on the second pass
+    expect(service.confirm(userId, batch.id, batch.rows.map(r => r.id)).posted).toBe(2);
+    expect(finance.getAccountById(card, userId)!.current_balance).toBe(130000);
   });
 
   it('refuses to post anything from a statement that does not reconcile', async () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { initSchema, seedDefaultCategories } from '../src/lib/db';
@@ -55,8 +55,25 @@ describe('ResilientProvider', () => {
     expect(inner.calls).toBe(2);
   });
 
-  it('prices unknown models at zero instead of guessing', () => {
-    expect(costMicroUsd('some-unknown-model', { inputTokens: 10, outputTokens: 10 })).toBe(0);
+  it('charges unknown models more than any listed one so the budget cannot be bypassed', () => {
+    const usage = { inputTokens: 1000, outputTokens: 1000 };
+    const unknown = costMicroUsd('vendor/some-unknown-model', usage);
+    expect(unknown).toBeGreaterThan(costMicroUsd('claude-opus-5-6', usage));
+    expect(costMicroUsd('offline', usage)).toBe(0);
+  });
+
+  it('uses the configured price for an unknown model only when both halves are valid', () => {
+    const usage = { inputTokens: 1000, outputTokens: 1000 };
+    const fallback = costMicroUsd('vendor/x', usage);
+    try {
+      vi.stubEnv('AI_PRICE_INPUT_MICRO_USD_PER_MTOK', '1000000');
+      expect(costMicroUsd('vendor/x', usage)).toBe(fallback);
+      vi.stubEnv('AI_PRICE_OUTPUT_MICRO_USD_PER_MTOK', '2000000');
+      expect(costMicroUsd('vendor/x', usage)).toBe(3000);
+      expect(costMicroUsd('claude-opus-5-6', usage)).toBe(24000); // the table wins
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { DEFAULT_USER_ID } from '../auth';
 import type { LlmProvider } from './provider';
 import { AnthropicProvider } from './anthropic-provider';
 import { GeminiProvider } from './gemini-provider';
@@ -13,12 +14,21 @@ export const DEFAULT_MODELS: Record<ProviderName, string> = {
   offline: 'offline',
 };
 
+/** The sandbox profile that every demo visitor shares. */
+export function isDemoProfile(userId?: string | null): boolean {
+  return userId === DEFAULT_USER_ID;
+}
+
 /**
  * Picks the provider from env. AI_PROVIDER=gemini|anthropic|offline; when unset,
  * the first provider with a key wins (Gemini's free tier first), otherwise the
- * offline rule-based provider so demo mode and CI work with no key.
+ * offline rule-based provider so CI and keyless installs work.
+ *
+ * The demo profile is always offline: anyone can enter it without signing in, so
+ * a live provider there would let anonymous visitors spend the owner's credits.
  */
-export function resolveProviderName(): ProviderName {
+export function resolveProviderName(userId?: string | null): ProviderName {
+  if (isDemoProfile(userId)) return 'offline';
   const explicit = process.env.AI_PROVIDER?.trim().toLowerCase();
   if (explicit === 'gemini' || explicit === 'anthropic' || explicit === 'offline') return explicit;
   if (process.env.GEMINI_API_KEY) return 'gemini';
@@ -37,7 +47,7 @@ export function buildBaseProvider(provider: ProviderName = resolveProviderName()
 }
 
 export function createProvider(db: DatabaseSync, userId: string | null): LlmProvider {
-  const provider = resolveProviderName();
+  const provider = resolveProviderName(userId);
   return new ResilientProvider(buildBaseProvider(provider), {
     timeoutMs: Number(process.env.AI_TIMEOUT_MS) || 60_000,
     maxRetries: process.env.AI_MAX_RETRIES !== undefined ? Number(process.env.AI_MAX_RETRIES) : 2,
@@ -49,10 +59,11 @@ export function createProvider(db: DatabaseSync, userId: string | null): LlmProv
 }
 
 /**
- * Daily spend guard for the hosted demo. Limits are integer micro-USD.
+ * Daily spend guard. Limits are integer micro-USD. Offline use is free, so it is never blocked.
  * Returns an error message when a limit is exhausted.
  */
 export function checkDailyBudget(db: DatabaseSync, userId: string): string | null {
+  if (resolveProviderName(userId) === 'offline') return null;
   const perUser = Number(process.env.AI_DAILY_USER_BUDGET_MICRO_USD) || 500_000; // $0.50
   const global = Number(process.env.AI_DAILY_GLOBAL_BUDGET_MICRO_USD) || 10_000_000; // $10
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').substring(0, 19);

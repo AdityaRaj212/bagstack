@@ -105,6 +105,33 @@ describe('validateExtraction', () => {
     expect(res.rows.every(r => r.status === 'review' && r.reasons.includes('statement_unreconciled'))).toBe(true);
   });
 
+  describe('credit card balances (amount owed)', () => {
+    const owed = { ...ctx, balanceConvention: 'owed' as const };
+    const card = (rows: ReturnType<typeof row>[], opening: string, closing: string) =>
+      statement(rows, { opening_balance: opening, closing_balance: closing });
+
+    it('raises the balance on purchases and lowers it on payments', () => {
+      const doc = card([row('2026-05-02', '500.00', 'debit', '1500.00'), row('2026-05-03', '200.00', 'credit', '1300.00')], '1000.00', '1300.00');
+      const res = validateExtraction(doc, owed);
+      expect(res.reconciliation).toEqual({ status: 'balanced', diff: 0 });
+      expect(res.rows.map(r => r.status)).toEqual(['validated', 'validated']);
+      // The same document posted into a bank account must still be blocked
+      expect(validateExtraction(doc, ctx).reconciliation.status).toBe('mismatch');
+    });
+
+    it('blocks a card statement whose debit and credit columns were swapped', () => {
+      const res = validateExtraction(card([row('2026-05-02', '500.00', 'credit'), row('2026-05-03', '200.00', 'debit')], '1000.00', '1300.00'), owed);
+      expect(res.reconciliation.status).toBe('mismatch');
+      expect(res.rows.every(r => r.status === 'review')).toBe(true);
+    });
+
+    it('handles an overpaid card, where the balance is negative', () => {
+      const res = validateExtraction(card([row('2026-05-02', '1500.00', 'credit', '-500.00')], '1000.00', '-500.00'), owed);
+      expect(res.reconciliation.status).toBe('balanced');
+      expect(res.rows[0].status).toBe('validated');
+    });
+  });
+
   it('marks reconciliation unverifiable when any amount fails to parse', () => {
     const res = validateExtraction(
       statement([row('2026-05-02', '1OO.00', 'debit'), row('2026-05-03', '50.00', 'debit')], {

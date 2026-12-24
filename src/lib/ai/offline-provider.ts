@@ -187,8 +187,8 @@ export function heuristicExtract(text: string, kind: 'statement' | 'receipt'): E
     currency: 'INR',
     period_start: period.start,
     period_end: period.end,
-    opening_balance: findLabelledAmount(text, /opening\s+bal/i),
-    closing_balance: findLabelledAmount(text, /closing\s+bal/i),
+    opening_balance: findLabelledAmount(text, /(?:opening|previous)\s+bal/i),
+    closing_balance: findLabelledAmount(text, /closing\s+bal|total\s+(?:amount\s+)?due/i),
     stated_total: null,
     rows,
   };

@@ -13,6 +13,7 @@ Transcribe exactly what the document prints. Do not compute, infer, or fill in v
 - merchant: the narration or payee as printed, trimmed.
 - balance_after: the running balance printed on that row, or null if the document has no balance column.
 - opening_balance / closing_balance / period_start / period_end: only if printed; otherwise null.
+- Credit card statements: purchases, fees and interest are "debit"; payments, refunds and cashback are "credit". opening_balance is the previous balance and closing_balance is the total amount due (never the minimum due). Give amounts owed as positive numbers; if a balance is in the cardholder's favour (printed "Cr"), prefix it with "-".
 - For receipts: one row for the amount paid, dated with the receipt date; stated_total is the printed grand total.
 
 Keep rows in the order they appear. Include every transaction row, including fees and reversals. Skip opening/closing balance lines, page headers and totals rows.

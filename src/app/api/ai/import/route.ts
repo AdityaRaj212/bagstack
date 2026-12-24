@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { getCurrentUser, handleApiError } from '@/lib/auth';
 import { getDb } from '@/lib/db';
 import { rateLimiter } from '@/lib/rate-limiter';
-import { AiImportService, checkDailyBudget, createProvider } from '@/lib/ai';
+import { AiImportService, checkDailyBudget, createProvider, isDemoProfile } from '@/lib/ai';
+import { isSampleDocument } from '@/lib/ai/samples';
 import type { ImportSource } from '@/lib/ai/import-service';
 
 export const runtime = 'nodejs';
@@ -36,6 +37,10 @@ export async function POST(req: Request) {
 
     switch (body.action) {
       case 'extract': {
+        // Demo visitors share one profile, so an uploaded document would be visible to all of them
+        if (isDemoProfile(user.id) && !(body.format === 'text' && isSampleDocument(body.text))) {
+          return NextResponse.json({ error: 'The demo can only import the sample documents. Sign in to import your own.' }, { status: 403 });
+        }
         const limit = rateLimiter.check(`ai:extract:${user.id}`, 10, 10 * 60_000);
         if (!limit.allowed) return NextResponse.json({ error: 'Too many imports. Please wait a few minutes.' }, { status: 429 });
         const budget = checkDailyBudget(getDb(), user.id);
@@ -62,7 +67,7 @@ export async function POST(req: Request) {
           accountId: String(body.accountId || ''),
           kind,
           source,
-          fileName: typeof body.fileName === 'string' ? body.fileName.slice(0, 200) : undefined,
+          fileName: !isDemoProfile(user.id) && typeof body.fileName === 'string' ? body.fileName.slice(0, 200) : undefined,
         });
         return NextResponse.json({ batch });
       }

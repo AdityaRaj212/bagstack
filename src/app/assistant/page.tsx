@@ -6,6 +6,7 @@ import { MoneyDisplay } from '@/components/MoneyDisplay';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { formatDateDMY } from '@/lib/date';
 import { minorToDecimalString } from '@/lib/ai/validation';
+import { SAMPLE_RECEIPT, SAMPLE_STATEMENT, SAMPLE_TAMPERED } from '@/lib/ai/samples';
 import {
   Sparkles,
   Send,
@@ -59,44 +60,9 @@ const EXAMPLE_QUESTIONS = [
   "What's my total balance right now?",
 ];
 
-// Synthetic demo documents so the sandbox can be tried without a real statement
-const SAMPLE_STATEMENT = `DEMO BANK - SAVINGS ACCOUNT STATEMENT
-Statement Period: 01/05/2026 to 31/05/2026
-Opening Balance: 42,180.00
-
-Date        Description                                   Withdrawals      Deposits         Balance
-----------------------------------------------------------------------------------------------------
-01/05/2026  NEFT CR-SALARY ACME TECHNOLOGIES                             95,000.00     1,37,180.00
-03/05/2026  UPI-HOUSE RENT NOBROKER-412398712311          28,000.00                    1,09,180.00
-06/05/2026  UPI-SWIGGY-512398712399                           486.50                   1,08,693.50
-09/05/2026  UPI-BIGBASKET-612398712377                      2,341.20                   1,06,352.30
-14/05/2026  UPI-UBER INDIA-712398712344                       312.00                   1,06,040.30
-18/05/2026  UPI-NETFLIX-812398712322                          649.00                   1,05,391.30
-22/05/2026  UPI-APOLLO PHARMACY-912398712300                  918.75                   1,04,472.55
-27/05/2026  UPI-ZERODHA SIP-112398712388                   10,000.00                      94,472.55
-----------------------------------------------------------------------------------------------------
-Closing Balance: 94,472.55`;
-
-// Same statement with a misprinted closing balance: nothing may post until it is fixed
-const SAMPLE_TAMPERED = SAMPLE_STATEMENT.replace('Closing Balance: 94,472.55', 'Closing Balance: 95,472.55');
-
-const SAMPLE_RECEIPT = `CAFE MOCHA INDIRANAGAR
-12th Main, Indiranagar, Bengaluru
-GSTIN: 29ABCDE4529F1Z5
-Bill No: 6099    Date: 02/06/2026    Time: 20:24
-----------------------------------------
-Cappuccino x2                     360.00
-Veg Club Sandwich x1              260.00
-----------------------------------------
-Sub Total                         620.00
-CGST 2.5%                          15.50
-SGST 2.5%                          15.50
-Grand Total                       651.00
-Paid via UPI`;
-
 const RECON_COPY: Record<Batch['reconciliation']['status'], { icon: React.ElementType; color: string; bg: string; text: string }> = {
   balanced: { icon: CheckCircle2, color: 'var(--color-income)', bg: 'var(--color-income-subtle)', text: 'Reconciled: opening balance + transactions = closing balance.' },
-  mismatch: { icon: XCircle, color: 'var(--color-expense)', bg: 'var(--color-expense-subtle)', text: 'Does not reconcile. Nothing can be posted until the rows match the document.' },
+  mismatch: { icon: XCircle, color: 'var(--color-expense)', bg: 'var(--color-expense-subtle)', text: 'Does not reconcile. Nothing can be posted until the rows match the document. Also check that you picked the right account: card and bank statements add up differently.' },
   unverifiable: { icon: XCircle, color: 'var(--color-expense)', bg: 'var(--color-expense-subtle)', text: 'Could not verify: some amounts or balances failed to parse. Fix them to continue.' },
   not_provided: { icon: AlertTriangle, color: 'var(--color-warning)', bg: 'var(--color-warning-subtle)', text: 'No opening/closing balance printed. Rows are checked against running balances where available.' },
 };
@@ -130,7 +96,7 @@ function readFileAs(file: File, mode: 'text' | 'base64'): Promise<string> {
 }
 
 export default function AssistantPage() {
-  const { showToast, triggerRefresh } = useApp();
+  const { showToast, triggerRefresh, isDemoMode } = useApp();
   const [status, setStatus] = useState<{ provider: string; model: string; supportsBinaryInput: boolean } | null>(null);
 
   // Ask
@@ -257,7 +223,7 @@ export default function AssistantPage() {
         </div>
         {status && (
           <span className="badge badge-neutral" title="Active model provider">
-            {status.provider === 'offline' ? 'Offline rules engine (no API key)' : `${PROVIDER_LABELS[status.provider] ?? status.provider} · ${status.model}`}
+            {status.provider === 'offline' ? 'Offline rules engine' : `${PROVIDER_LABELS[status.provider] ?? status.provider} · ${status.model}`}
           </span>
         )}
       </div>
@@ -340,33 +306,43 @@ export default function AssistantPage() {
           <div className="form-group">
             <label className="form-label">Document type</label>
             <select className="form-select" value={kind} onChange={e => setKind(e.target.value as 'statement' | 'receipt')}>
-              <option value="statement">Bank statement</option>
+              <option value="statement">Bank or card statement</option>
               <option value="receipt">Receipt</option>
             </select>
           </div>
-          <div className="form-group">
-            <label className="form-label">File (CSV, TXT{status?.supportsBinaryInput ? ', PDF, image' : ''})</label>
-            <input
+          {!isDemoMode && (
+            <div className="form-group">
+              <label className="form-label">File (CSV, TXT{status?.supportsBinaryInput ? ', PDF, image' : ''})</label>
+              <input
+                className="form-input"
+                type="file"
+                accept={status?.supportsBinaryInput ? '.csv,.txt,.pdf,image/*' : '.csv,.txt'}
+                onChange={e => setFile(e.target.files?.[0] ?? null)}
+              />
+            </div>
+          )}
+        </div>
+        {isDemoMode ? (
+          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+            The demo profile is shared by all visitors, so it only reads the samples above. Sign in to import your own documents.
+          </p>
+        ) : (
+          <>
+            <textarea
               className="form-input"
-              type="file"
-              accept={status?.supportsBinaryInput ? '.csv,.txt,.pdf,image/*' : '.csv,.txt'}
-              onChange={e => setFile(e.target.files?.[0] ?? null)}
+              rows={4}
+              value={pasted}
+              onChange={e => setPasted(e.target.value)}
+              placeholder="…or paste statement / receipt text here"
+              style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', resize: 'vertical' }}
             />
-          </div>
-        </div>
-        <textarea
-          className="form-input"
-          rows={4}
-          value={pasted}
-          onChange={e => setPasted(e.target.value)}
-          placeholder="…or paste statement / receipt text here"
-          style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', resize: 'vertical' }}
-        />
-        <div>
-          <button className="btn-primary" onClick={() => extract()} disabled={extracting}>
-            {extracting ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} {extracting ? 'Reading document…' : 'Extract transactions'}
-          </button>
-        </div>
+            <div>
+              <button className="btn-primary" onClick={() => extract()} disabled={extracting}>
+                {extracting ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} {extracting ? 'Reading document…' : 'Extract transactions'}
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Review queue */}

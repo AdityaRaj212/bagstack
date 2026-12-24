@@ -82,6 +82,13 @@ export interface ValidationResult {
 export interface ValidationContext {
   today: string; // YYYY-MM-DD, injected for determinism
   accountCurrency: string;
+  /**
+   * What the printed balances mean. 'asset' (default): money held, so credits raise it.
+   * 'owed': credit card dues, so purchases (debits) raise it and payments lower it.
+   * Set from the account type, never inferred from the document: accepting whichever
+   * convention happens to balance would let a fully flipped debit/credit column through.
+   */
+  balanceConvention?: 'asset' | 'owed';
   /** Raw document text, when the source was text. Enables grounding checks. */
   sourceText?: string | null;
   /** Indian statements print DD/MM/YYYY; used when matching dates against source text. */
@@ -215,13 +222,18 @@ function signed(row: ValidatedRow): number {
   return row.direction === 'credit' ? (row.amount as number) : -(row.amount as number);
 }
 
+/** How a row moves the printed balance (see ValidationContext.balanceConvention). */
+function balanceDelta(row: ValidatedRow, convention: 'asset' | 'owed'): number {
+  return convention === 'owed' ? -signed(row) : signed(row);
+}
+
 /**
  * Checks each row's printed running balance against the previous one. Statements
  * are printed oldest-first or newest-first, so both orders are tried and the one
  * with fewer breaks wins. Returns per-row verdicts (true = verified, false = break,
  * null = no evidence).
  */
-function checkBalanceChain(rows: ValidatedRow[], opening: number | null): (boolean | null)[] {
+function checkBalanceChain(rows: ValidatedRow[], opening: number | null, convention: 'asset' | 'owed'): (boolean | null)[] {
   const evaluate = (order: number[], startBalance: number | null) => {
     const verdict: (boolean | null)[] = rows.map(() => null);
     let prev = startBalance;
@@ -231,7 +243,7 @@ function checkBalanceChain(rows: ValidatedRow[], opening: number | null): (boole
         prev = null;
         continue;
       }
-      if (prev !== null) verdict[i] = prev + signed(row) === row.balanceAfter;
+      if (prev !== null) verdict[i] = prev + balanceDelta(row, convention) === row.balanceAfter;
       prev = row.balanceAfter;
     }
     return verdict;
@@ -249,6 +261,7 @@ export function validateExtraction(input: unknown, ctx: ValidationContext): Vali
   const extraction: Extraction = ExtractionSchema.parse(input);
   const currency = (extraction.currency || ctx.accountCurrency).toUpperCase();
   const dayFirst = ctx.dayFirst ?? true;
+  const convention = ctx.balanceConvention ?? 'asset';
   const sourceLower = ctx.sourceText ? ctx.sourceText.toLowerCase() : null;
   const sourceAmounts = ctx.sourceText ? collectSourceAmounts(ctx.sourceText, currency) : null;
   const oldest = shiftYears(ctx.today, -10);
@@ -312,7 +325,8 @@ export function validateExtraction(input: unknown, ctx: ValidationContext): Vali
   if (opening.value !== null && closing.value !== null) {
     if (net === null) status = 'unverifiable';
     else {
-      diff = closing.value - (opening.value + net);
+      const change = rows.reduce((acc, r) => acc + balanceDelta(r, convention), 0);
+      diff = closing.value - (opening.value + change);
       status = diff === 0 ? 'balanced' : 'mismatch';
     }
   } else if (stated.value !== null) {
@@ -325,7 +339,7 @@ export function validateExtraction(input: unknown, ctx: ValidationContext): Vali
   }
   if (opening.bad || closing.bad || stated.bad) status = 'unverifiable';
 
-  const chain = checkBalanceChain(rows, opening.value);
+  const chain = checkBalanceChain(rows, opening.value, convention);
   rows.forEach((row, i) => {
     if (chain[i] === false) row.reasons.push('balance_chain_break');
     if (status === 'mismatch' || status === 'unverifiable') row.reasons.push('statement_unreconciled');

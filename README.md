@@ -76,6 +76,7 @@ Bagstack can read bank statements and receipts and answer questions like *"how m
  │    balance, row by row (either print order)                  │
  │  • reconciliation: opening + Σ rows = closing, or receipt    │
  │    total; a mismatch blocks the *whole* document             │
+ │    (credit cards: balance = amount owed, so signs reverse)   │
  │  • duplicates: within the document and against the ledger   │
  │  • currency must match the target account                    │
  └──────────────────────────────────────────────────────────────┘
@@ -97,9 +98,11 @@ Bagstack can read bank statements and receipts and answer questions like *"how m
 - **Anthropic** (Claude Opus 5.5 by default, server-side refusal fallback enabled).
 - **Offline**: a deterministic rules engine.
 
-The provider is picked by `AI_PROVIDER`, or by whichever key is set (Gemini first). All three feed the same zod re-validation and the same deterministic checks, so switching provider only changes how well rows are transcribed, never what is allowed to post. Both are wrapped in `ResilientProvider`, which adds a per-attempt timeout, bounded exponential backoff on retryable errors (429/5xx/timeouts), and one `ai_usage_log` row per call (tokens, integer micro-USD cost, latency, attempts). Free-tier 429s are retried after the server-suggested delay. The hosted demo also has per-profile rate limits and a daily per-profile and global cost budget. With no API key, the app falls back to the offline engine, which reads text and CSV only.
+The provider is picked by `AI_PROVIDER`, or by whichever key is set (Gemini first). All three feed the same zod re-validation and the same deterministic checks, so switching provider only changes how well rows are transcribed, never what is allowed to post. Both are wrapped in `ResilientProvider`, which adds a per-attempt timeout, bounded exponential backoff on retryable errors (429/5xx/timeouts), and one `ai_usage_log` row per call (tokens, integer micro-USD cost, latency, attempts). Free-tier 429s are retried after the server-suggested delay. There are also per-profile rate limits and a daily per-profile and global cost budget. A model missing from the price table is charged at a high fallback rate, so it trips the budget early rather than bypassing it; set `AI_PRICE_INPUT_MICRO_USD_PER_MTOK` and `AI_PRICE_OUTPUT_MICRO_USD_PER_MTOK` to give its real price. With no API key, the app falls back to the offline engine, which reads text and CSV only.
 
-> **Data use on Gemini's free tier:** Google's pricing page states that free-tier content is used to improve Google's products. That is fine for the demo sandbox and the synthetic eval set. For real users' bank statements, use a paid tier (Gemini or Anthropic).
+> **Data use on Gemini's free tier:** Google's pricing page states that free-tier content is used to improve Google's products. That is fine for the synthetic eval set. For real users' bank statements, use a paid tier (Gemini or Anthropic).
+
+> **Demo sandbox:** all visitors share one profile, so it always uses the offline engine and imports only the built-in sample documents. Sign in to use a model or your own files.
 
 ### Eval
 

@@ -10,11 +10,15 @@ import {
   Usage,
 } from './provider';
 
-/**
- * Paid list prices in integer micro-USD per 1M tokens. Unknown models are
- * logged at zero cost rather than guessed.
- */
-const PRICE_MICRO_USD_PER_MTOK: Record<string, { input: number; output: number }> = {
+interface ModelPrice {
+  input: number;
+  output: number;
+}
+
+/** Paid list prices in integer micro-USD per 1M tokens. */
+const PRICE_MICRO_USD_PER_MTOK: Record<string, ModelPrice> = {
+  'claude-opus-5-6': { input: 4_000_000, output: 20_000_000 },
+  'claude-sonnet-5-6': { input: 2_000_000, output: 10_000_000 },
   'claude-opus-5-5': { input: 4_000_000, output: 20_000_000 },
   'claude-sonnet-5-5': { input: 2_000_000, output: 10_000_000 },
   'gemini-3.8-flash': { input: 750_000, output: 3_750_000 },
@@ -23,10 +27,23 @@ const PRICE_MICRO_USD_PER_MTOK: Record<string, { input: number; output: number }
   offline: { input: 0, output: 0 },
 };
 
-/** Cost at paid list price, rounded to whole micro-USD. */
+/**
+ * Charged for models missing from the table. Deliberately above every price in it:
+ * logging an unpriced model at $0 would switch the daily budget off, so an unknown
+ * price has to make the budget trip early instead of never.
+ */
+const UNKNOWN_MODEL_PRICE: ModelPrice = { input: 15_000_000, output: 75_000_000 };
+
+/** AI_PRICE_INPUT/OUTPUT_MICRO_USD_PER_MTOK price a configured model that is not in the table. */
+function priceFromEnv(): ModelPrice | null {
+  const input = Number(process.env.AI_PRICE_INPUT_MICRO_USD_PER_MTOK || NaN);
+  const output = Number(process.env.AI_PRICE_OUTPUT_MICRO_USD_PER_MTOK || NaN);
+  return Number.isInteger(input) && Number.isInteger(output) && input >= 0 && output >= 0 ? { input, output } : null;
+}
+
+/** Cost at paid list price, rounded to whole micro-USD. Unknown models cost a high fallback, never zero. */
 export function costMicroUsd(model: string, usage: Usage): number {
-  const price = PRICE_MICRO_USD_PER_MTOK[model];
-  if (!price) return 0;
+  const price = PRICE_MICRO_USD_PER_MTOK[model] ?? priceFromEnv() ?? UNKNOWN_MODEL_PRICE;
   return Math.round((usage.inputTokens * price.input + usage.outputTokens * price.output) / 1_000_000);
 }
 

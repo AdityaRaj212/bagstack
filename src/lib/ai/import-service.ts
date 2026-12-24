@@ -117,7 +117,7 @@ export class AiImportService {
 
     const sourceText = source.format === 'text' ? source.text : null;
     const batchId = newId('aib');
-    const validation = this.runValidation(userId, params.accountId, account.currency || 'INR', extraction, sourceText, new Set(), batchId);
+    const validation = this.runValidation(userId, params.accountId, account, extraction, sourceText, new Set(), batchId);
 
     this.db.prepare(`
       INSERT INTO ai_import_batches (
@@ -183,7 +183,7 @@ export class AiImportService {
   private runValidation(
     userId: string,
     accountId: string,
-    accountCurrency: string,
+    account: { currency?: string | null; type: string },
     extraction: Extraction,
     sourceText: string | null,
     userEdited: Set<number>,
@@ -194,7 +194,8 @@ export class AiImportService {
     );
     return validateExtraction(extraction, {
       today: todayIso(this.now()),
-      accountCurrency,
+      accountCurrency: account.currency || 'INR',
+      balanceConvention: account.type === 'credit_card' ? 'owed' : 'asset',
       sourceText,
       userEditedIndices: userEdited,
       isLedgerDuplicate: row => {
@@ -232,7 +233,7 @@ export class AiImportService {
       rows: rows.map(r => JSON.parse(r.raw_json) as ExtractedRow),
     };
     const edited = new Set<number>(rows.flatMap((r, i) => (r.user_edited ? [i] : [])));
-    const result = this.runValidation(userId, batch.account_id, account.currency || 'INR', extraction, batch.source_text, edited, batchId);
+    const result = this.runValidation(userId, batch.account_id, account, extraction, batch.source_text, edited, batchId);
 
     const update = this.db.prepare(`
       UPDATE ai_import_rows SET date = ?, amount = ?, direction = ?, merchant = ?, balance_after = ?, status = ?, reasons = ?

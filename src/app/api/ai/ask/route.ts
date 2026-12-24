@@ -15,8 +15,8 @@ function today() {
 /** Lets the UI show which provider is active and whether PDFs/images are supported. */
 export async function GET(req: Request) {
   try {
-    getCurrentUser(req);
-    const provider = resolveProviderName();
+    const user = getCurrentUser(req);
+    const provider = resolveProviderName(user.id);
     return NextResponse.json({
       provider,
       model: resolveModel(provider),
