@@ -1,4 +1,5 @@
 import { toMinorUnits } from './money';
+import { readMarkerCell } from './statements/values';
 
 export interface CsvColumnMapping {
   dateColumn: string;
@@ -7,6 +8,7 @@ export interface CsvColumnMapping {
   debitColumn?: string;
   creditColumn?: string;
   categoryColumn?: string;
+  /** Says whether each row is money out or in, e.g. "Type" or "Dr/Cr" beside one Amount column. */
   typeColumn?: string;
 }
 
@@ -67,7 +69,13 @@ export function parseCsvContent(csvText: string): { headers: string[]; rows: Rec
   return { headers, rows };
 }
 
-export function autoDetectColumnMapping(headers: string[]): Partial<CsvColumnMapping> {
+// "dr" and "cr" must be whole words: "Description" and "Address" contain them.
+const isDebitHeading = (h: string) => /debit|withdraw|\bdr\b/.test(h);
+const isCreditHeading = (h: string) => /credit|deposit|\bcr\b/.test(h);
+const isDirectionHeading = (h: string) => /\btype\b/.test(h) || (isDebitHeading(h) && isCreditHeading(h));
+
+/** Pass the rows too, so that a "Type" column holding NEFT or UPI isn't taken for money in or out. */
+export function autoDetectColumnMapping(headers: string[], rows: Record<string, string>[] = []): Partial<CsvColumnMapping> {
   const mapping: Partial<CsvColumnMapping> = {};
   const lower = headers.map(h => h.toLowerCase());
 
@@ -80,8 +88,8 @@ export function autoDetectColumnMapping(headers: string[]): Partial<CsvColumnMap
   if (descIdx !== -1) mapping.descriptionColumn = headers[descIdx];
 
   // Debit / Credit separate columns
-  const debitIdx = lower.findIndex(h => h.includes('debit') || h.includes('withdrawal') || h.includes('dr'));
-  const creditIdx = lower.findIndex(h => h.includes('credit') || h.includes('deposit') || h.includes('cr'));
+  const debitIdx = lower.findIndex(h => isDebitHeading(h) && !isDirectionHeading(h));
+  const creditIdx = lower.findIndex(h => isCreditHeading(h) && !isDirectionHeading(h));
 
   if (debitIdx !== -1 && creditIdx !== -1) {
     mapping.debitColumn = headers[debitIdx];
@@ -90,6 +98,11 @@ export function autoDetectColumnMapping(headers: string[]): Partial<CsvColumnMap
     // Single amount column
     const amountIdx = lower.findIndex(h => h.includes('amount') || h.includes('amt') || h.includes('total') || h.includes('sum'));
     if (amountIdx !== -1) mapping.amountColumn = headers[amountIdx];
+
+    const typeColumn = headers.find(
+      (h, i) => i !== amountIdx && isDirectionHeading(lower[i]) && rows.some(row => readMarkerCell(row[h] ?? ''))
+    );
+    if (typeColumn) mapping.typeColumn = typeColumn;
   }
 
   // Category
@@ -122,6 +135,7 @@ export function normalizeDate(dateStr: string): string {
   return new Date().toISOString().substring(0, 10);
 }
 
+/** Rows without a clear amount and direction (a transfer, for example) are left out, never guessed. */
 export function processCsvRows(
   rows: Record<string, string>[],
   mapping: CsvColumnMapping
@@ -154,13 +168,14 @@ export function processCsvRows(
       const cleanAmt = amtStr.replace(/[^0-9.-]/g, '');
       const parsedNum = parseFloat(cleanAmt) || 0;
 
-      if (parsedNum < 0 || amtStr.includes('Dr') || amtStr.toLowerCase().includes('debit')) {
-        type = 'expense';
-        amount = toMinorUnits(Math.abs(parsedNum));
+      if (mapping.typeColumn) {
+        const marker = readMarkerCell(row[mapping.typeColumn] ?? '');
+        if (!marker) continue;
+        type = marker === 'dr' ? 'expense' : 'income';
       } else {
-        type = parsedNum >= 0 ? 'income' : 'expense';
-        amount = toMinorUnits(Math.abs(parsedNum));
+        type = parsedNum < 0 || /dr|debit/i.test(amtStr) ? 'expense' : 'income';
       }
+      amount = toMinorUnits(Math.abs(parsedNum));
     }
 
     if (amount > 0) {

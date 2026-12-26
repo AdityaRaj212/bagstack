@@ -18,7 +18,7 @@ export async function POST(req: Request) {
       }
 
       const { headers, rows } = parseCsvContent(csvText);
-      const suggestedMapping = autoDetectColumnMapping(headers);
+      const suggestedMapping = autoDetectColumnMapping(headers, rows);
 
       return NextResponse.json({
         headers,
@@ -76,6 +76,7 @@ export async function POST(req: Request) {
         success: true,
         importedCount,
         duplicateCount,
+        skippedCount: rows.length - parsedTransactions.length,
         totalParsed: parsedTransactions.length,
       });
     }

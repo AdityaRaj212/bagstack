@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useApp } from '@/context/AppContext';
 import { MoneyDisplay } from '@/components/MoneyDisplay';
 import { formatDateDMY } from '@/lib/date';
+import { formatShortRupees } from '@/lib/money';
 import {
   TrendingUp,
   TrendingDown,
@@ -501,7 +502,7 @@ export default function DashboardPage() {
                       }}
                       title={`Net Cash Flow: ${isPositive ? '+' : ''}₹${Math.round(net / 100).toLocaleString('en-IN')}`}
                     >
-                      {isPositive ? '+' : ''}₹{Math.round(Math.abs(net) / 100000) > 0 ? `${(net / 100000).toFixed(1)}L` : `${Math.round(net / 1000)}k`}
+                      {formatShortRupees(net)}
                     </span>
                   )}
 
