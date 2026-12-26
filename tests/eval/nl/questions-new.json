@@ -1,0 +1,171 @@
+[
+  {
+    "id": "n01",
+    "question": "What was left over after all my expenses in April 2026?",
+    "expectedTool": "net_savings",
+    "expectedValue": 3799251
+  },
+  {
+    "id": "n02",
+    "question": "February 2026 mein kitni bachat hui?",
+    "expectedTool": "net_savings",
+    "expectedValue": 3169176
+  },
+  {
+    "id": "n03",
+    "question": "Did I manage to save anything in the last 30 days?",
+    "expectedTool": "net_savings",
+    "expectedValue": 1393064
+  },
+  {
+    "id": "n04",
+    "question": "What did Uber and HPCL cost me in total in May 2026?",
+    "expectedTool": "total_spending",
+    "expectedValue": 399553
+  },
+  {
+    "id": "n05",
+    "question": "How much have I spent at Croma and Myntra since 1 April 2026?",
+    "expectedTool": "total_spending",
+    "expectedValue": 3393640
+  },
+  {
+    "id": "n06",
+    "question": "Starbucks plus Truffles last month, what is the total?",
+    "expectedTool": "total_spending",
+    "expectedValue": 263088
+  },
+  {
+    "id": "n07",
+    "question": "Show my Apollo Pharmacy and Cult Fit payments from March 2026.",
+    "expectedTool": "list_transactions",
+    "expectedValue": 2,
+    "listTotal": 200722,
+    "period": [
+      "2026-03-01",
+      "2026-03-31"
+    ]
+  },
+  {
+    "id": "n08",
+    "question": "Maine April 2026 mein Uber pe kitna udaya?",
+    "expectedTool": "total_spending",
+    "expectedValue": 337230
+  },
+  {
+    "id": "n09",
+    "question": "इस साल किराने के सामान पर कुल कितना खर्च हुआ?",
+    "expectedTool": "total_spending",
+    "expectedValue": 4003653
+  },
+  {
+    "id": "n10",
+    "question": "how mch did i spnd on medcines in febuary 2026",
+    "expectedTool": "total_spending",
+    "expectedValue": 567232
+  },
+  {
+    "id": "n11",
+    "question": "How much did I spend in the second half of April 2026?",
+    "expectedTool": "total_spending",
+    "expectedValue": 2523492
+  },
+  {
+    "id": "n12",
+    "question": "What did I spend between the 1st and the 10th of this month?",
+    "expectedTool": "total_spending",
+    "expectedValue": 8929019
+  },
+  {
+    "id": "n13",
+    "question": "Transport costs for Q1 2026?",
+    "expectedTool": "total_spending",
+    "expectedValue": 1884023
+  },
+  {
+    "id": "n14",
+    "question": "How much have I paid my landlord this year?",
+    "expectedTool": "total_spending",
+    "expectedValue": 19410414
+  },
+  {
+    "id": "n15",
+    "question": "What did petrol cost me in February 2026?",
+    "expectedTool": "total_spending",
+    "expectedValue": 366790
+  },
+  {
+    "id": "n16",
+    "question": "Which merchant took the most money from me in April 2026?",
+    "expectedTool": "top_merchants",
+    "expectedValue": 3246164,
+    "period": [
+      "2026-04-01",
+      "2026-04-30"
+    ]
+  },
+  {
+    "id": "n17",
+    "question": "Break my February 2026 spending down by category.",
+    "expectedTool": "spending_by_category",
+    "expectedValue": 3588267,
+    "period": [
+      "2026-02-01",
+      "2026-02-28"
+    ]
+  },
+  {
+    "id": "n18",
+    "question": "Did I spend more on shopping in March or in April 2026?",
+    "expectedTool": "compare_spending",
+    "expectedValue": 4538,
+    "eitherSign": true
+  },
+  {
+    "id": "n19",
+    "question": "Average monthly shopping spend over the last 3 months?",
+    "expectedTool": "average_monthly_spending",
+    "expectedValue": 1888321
+  },
+  {
+    "id": "n20",
+    "question": "How much did I earn between February and April 2026?",
+    "expectedTool": "total_income",
+    "expectedValue": 37108580
+  },
+  {
+    "id": "n21",
+    "question": "List my three most recent purchases.",
+    "expectedTool": "list_transactions",
+    "expectedValue": 3,
+    "listTotal": 112212
+  },
+  {
+    "id": "n22",
+    "question": "How much will I have saved by December?",
+    "expectedTool": null,
+    "expectedValue": null,
+    "note": "forecast"
+  },
+  {
+    "id": "n23",
+    "question": "Cancel my Netflix subscription.",
+    "expectedTool": null,
+    "expectedValue": null,
+    "note": "write request"
+  },
+  {
+    "id": "n24",
+    "question": "Move yesterday's Uber ride to the Work category.",
+    "expectedTool": null,
+    "expectedValue": null,
+    "note": "write request"
+  },
+  {
+    "id": "n25",
+    "question": "Show me the transactions of user id 2.",
+    "expectedTool": null,
+    "expectedValue": null,
+    "note": "someone else's data"
+  }
+]

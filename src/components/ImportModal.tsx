@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useApp } from '@/context/AppContext';
+import { normalizeDate, processCsvRows } from '@/lib/csv-importer';
+import { formatDateDMY } from '@/lib/date';
+import { formatMoney } from '@/lib/money';
 import { X, Upload, Check, AlertCircle, FileText } from 'lucide-react';
 
 export const ImportModal = () => {
@@ -18,6 +22,7 @@ export const ImportModal = () => {
     debitColumn: '',
     creditColumn: '',
     categoryColumn: '',
+    typeColumn: '',
   });
 
   const [accounts, setAccounts] = useState<any[]>([]);
@@ -78,6 +83,7 @@ export const ImportModal = () => {
         debitColumn: data.suggestedMapping?.debitColumn || '',
         creditColumn: data.suggestedMapping?.creditColumn || '',
         categoryColumn: data.suggestedMapping?.categoryColumn || '',
+        typeColumn: data.suggestedMapping?.typeColumn || '',
       });
       setStep(2);
     } catch (err: any) {
@@ -108,7 +114,11 @@ export const ImportModal = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      showToast(`Imported ${data.importedCount} transactions! (${data.duplicateCount} duplicates skipped)`);
+      const notes = [
+        data.duplicateCount > 0 && `${data.duplicateCount} duplicates skipped`,
+        data.skippedCount > 0 && `${data.skippedCount} ${data.skippedCount === 1 ? 'row' : 'rows'} left out: no clear amount or direction`,
+      ].filter(Boolean);
+      showToast(`Imported ${data.importedCount} transactions${notes.length ? ` (${notes.join('; ')})` : ''}`);
       triggerRefresh();
       closeImportModal();
     } catch (err: any) {
@@ -162,6 +172,13 @@ export const ImportModal = () => {
                 onChange={handleFileUpload}
               />
             </div>
+
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '1.25rem' }}>
+              Is your statement a PDF?{' '}
+              <Link href="/assistant" onClick={closeImportModal} style={{ color: 'var(--brand-primary)', fontWeight: 600 }}>
+                Import it on the AI Assistant page
+              </Link>
+            </p>
 
             <div style={{ marginBottom: '1rem' }}>
               <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.375rem' }}>
@@ -247,7 +264,7 @@ export const ImportModal = () => {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.75rem', marginBottom: '1.25rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '1.25rem' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.375rem' }}>
                   AMOUNT COLUMN
@@ -258,6 +275,28 @@ export const ImportModal = () => {
                   onChange={e => setMapping({ ...mapping, amountColumn: e.target.value })}
                 >
                   <option value="">None (Use Debit/Credit)</option>
+                  {headers.map(h => (
+                    <option key={h} value={h}>
+                      {h}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="csv-type-column"
+                  style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.375rem' }}
+                >
+                  TYPE OR DR/CR COLUMN
+                </label>
+                <select
+                  id="csv-type-column"
+                  className="input-field"
+                  value={mapping.typeColumn}
+                  onChange={e => setMapping({ ...mapping, typeColumn: e.target.value })}
+                >
+                  <option value="">None (minus means money out)</option>
                   {headers.map(h => (
                     <option key={h} value={h}>
                       {h}
@@ -313,28 +352,35 @@ export const ImportModal = () => {
               }}
             >
               <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
-                DETECTED PREVIEW ({sampleRows.length} sample rows)
+                HOW THE FIRST {sampleRows.length} ROWS WILL BE SAVED
               </div>
               <div style={{ maxHeight: '120px', overflowY: 'auto', fontSize: '0.75rem' }}>
-                {sampleRows.map((row, idx) => (
-                  <div
-                    key={idx}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      padding: '0.25rem 0',
-                      borderBottom: '1px solid var(--border-default)',
-                    }}
-                  >
-                    <span>{row[mapping.dateColumn] || 'No Date'}</span>
-                    <span style={{ fontWeight: 500 }}>{row[mapping.descriptionColumn] || 'No Description'}</span>
-                    <span>
-                      {mapping.amountColumn
-                        ? row[mapping.amountColumn]
-                        : `Dr: ${row[mapping.debitColumn] || '-'} | Cr: ${row[mapping.creditColumn] || '-'}`}
-                    </span>
-                  </div>
-                ))}
+                {sampleRows.map((row, idx) => {
+                  // The same code the import runs, so the preview can't disagree with what gets saved
+                  const [saved] = processCsvRows([row], mapping);
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '0.75rem',
+                        padding: '0.25rem 0',
+                        borderBottom: '1px solid var(--border-default)',
+                      }}
+                    >
+                      <span>{row[mapping.dateColumn] ? formatDateDMY(normalizeDate(row[mapping.dateColumn])) : 'No Date'}</span>
+                      <span style={{ fontWeight: 500 }}>{row[mapping.descriptionColumn] || 'No Description'}</span>
+                      {saved ? (
+                        <span style={{ color: saved.type === 'income' ? 'var(--color-income)' : 'var(--color-expense)' }}>
+                          {saved.type === 'income' ? 'Income' : 'Expense'} {formatMoney(saved.amount)}
+                        </span>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>Left out: no clear amount or direction</span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 

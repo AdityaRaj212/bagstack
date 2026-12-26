@@ -143,6 +143,20 @@ export function formatMoney(
 }
 
 /**
+ * A rounded rupee amount for tight spaces such as chart labels: +₹68k, -₹1.2L, ₹3.4Cr.
+ */
+export function formatShortRupees(minorUnits: number): string {
+  const rupees = Math.round(Math.abs(minorUnits) / 100);
+  const oneDecimal = (value: number) => String(Math.round(value * 10) / 10);
+  const text =
+    rupees >= 9_950_000 ? `${oneDecimal(rupees / 10_000_000)}Cr`
+    : rupees >= 99_500 ? `${oneDecimal(rupees / 100_000)}L`
+    : rupees >= 1_000 ? `${Math.round(rupees / 1_000)}k`
+    : String(rupees);
+  return `${rupees === 0 ? '' : minorUnits < 0 ? '-' : '+'}₹${text}`;
+}
+
+/**
  * Safe integer additions
  */
 export function addMoney(a: number, b: number): number {
