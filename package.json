@@ -10,7 +10,10 @@
     "test": "vitest run --fileParallelism=false",
     "eval": "tsx tests/eval/run-eval.ts",
     "eval:faults": "tsx tests/eval/run-eval.ts --faults",
-    "eval:fixtures": "tsx tests/eval/generate-fixtures.ts"
+    "eval:stress": "tsx tests/eval/stress.ts",
+    "eval:models": "tsx tests/eval/compare-models.ts",
+    "eval:fixtures": "tsx tests/eval/generate-fixtures.ts",
+    "eval:statements": "tsx tests/eval/statements/write-samples.ts"
   },
   "engines": {
     "node": ">=22.5.0"
@@ -26,6 +29,7 @@
     "nodemailer": "^10.0.9",
     "react": "19.2.8",
     "react-dom": "19.2.8",
+    "unpdf": "^3.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

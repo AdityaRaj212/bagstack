@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { FinanceService } from '../finance-service';
-import type { ContentPart, LlmProvider } from './provider';
-import { ExtractionSchema, type Extraction, type ExtractedRow } from './schemas';
-import { EXTRACTION_SYSTEM, extractionUserText } from './prompts';
+import type { LlmProvider } from './provider';
+import type { Extraction, ExtractedRow } from './schemas';
+import { ModelReader, PARSER, type DocumentReader, type ImportSource, type SourceKind } from './document-reader';
 import { categorizeWithLlm } from './categorizer';
 import {
   validateExtraction,
+  fitsOtherAccountType,
   isApprovable,
   minorToDecimalString,
   REASON_LABELS,
@@ -15,13 +16,6 @@ import {
   type ValidationResult,
 } from './validation';
 
-export type SourceKind = 'statement' | 'receipt';
-
-export type ImportSource =
-  | { format: 'text'; text: string }
-  | { format: 'pdf'; base64: string }
-  | { format: 'image'; base64: string; mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' };
-
 export interface ImportRowView {
   id: string;
   index: number;
@@ -29,6 +23,8 @@ export interface ImportRowView {
   amount: number | null;
   direction: 'debit' | 'credit';
   merchant: string;
+  /** The bank's own text for this row, when it was kept. */
+  narration: string | null;
   balanceAfter: number | null;
   categoryId: string | null;
   categorySource: string | null;
@@ -51,12 +47,18 @@ export interface ImportBatchView {
   closingBalance: number | null;
   statedTotal: number | null;
   reconciliation: { status: ReconciliationStatus; diff: number | null };
+  /** Set when the figures don't add up for this account, but would for the other kind: a card, or a bank account. */
+  wrongAccountType: 'needs_card' | 'needs_bank' | null;
   status: string;
   createdAt: string;
   rows: ImportRowView[];
 }
 
-const MAX_TEXT_CHARS = 200_000;
+/** Every write is a round trip to the cloud database, so rows are saved many at a time, as one JSON value. */
+const ROWS_PER_INSERT = 500;
+
+/** What the balances of a statement mean depends on the account it belongs to. */
+const conventionOf = (account: { type: string }) => (account.type === 'credit_card' ? 'owed' : 'asset');
 
 function newId(prefix: string) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
@@ -67,9 +69,9 @@ function todayIso(now: Date) {
 }
 
 /**
- * Orchestrates: model extraction -> deterministic validation -> review queue ->
- * user confirmation -> ledger posting. The model never touches the ledger; the
- * only write path into `transactions` is confirm(), which re-validates first.
+ * Orchestrates: reading -> deterministic validation -> review queue -> user
+ * confirmation -> ledger posting. Whoever read the document never touches the
+ * ledger; the only write path into `transactions` is confirm(), which re-validates first.
  */
 export class AiImportService {
   private readonly finance: FinanceService;
@@ -77,7 +79,8 @@ export class AiImportService {
   constructor(
     private readonly provider: LlmProvider,
     private readonly db: DatabaseSync,
-    private readonly now: () => Date = () => new Date()
+    private readonly now: () => Date = () => new Date(),
+    private readonly reader: DocumentReader = new ModelReader(provider)
   ) {
     this.finance = new FinanceService(db);
   }
@@ -90,34 +93,14 @@ export class AiImportService {
     if (!account) throw new Error('Forbidden: target account not found');
 
     const { source, kind } = params;
-    if (source.format === 'text' && source.text.length > MAX_TEXT_CHARS) {
-      throw new Error(`Document too large (max ${MAX_TEXT_CHARS} characters)`);
-    }
-    if (source.format !== 'text' && !this.provider.supportsBinaryInput) {
-      throw new Error('PDF and image imports need a model provider. Paste the statement text or a CSV instead.');
-    }
+    const { extraction, provider, model, narrations } = await this.reader.read(kind, source);
 
-    const content: ContentPart[] =
-      source.format === 'text'
-        ? [{ type: 'text', text: extractionUserText(kind, source.text) }]
-        : [
-            source.format === 'pdf'
-              ? { type: 'pdf', base64: source.base64 }
-              : { type: 'image', mediaType: source.mediaType, base64: source.base64 },
-            { type: 'text', text: extractionUserText(kind) },
-          ];
-
-    const response = await this.provider.generateStructured({
-      task: 'extract',
-      system: EXTRACTION_SYSTEM,
-      content,
-      schema: ExtractionSchema,
-    });
-    const extraction = ExtractionSchema.parse(response.data);
-
-    const sourceText = source.format === 'text' ? source.text : null;
+    // Kept to check that a model made nothing up. Our parser only copies what is there
+    const sourceText = source.format === 'text' && provider !== PARSER ? source.text : null;
     const batchId = newId('aib');
-    const validation = this.runValidation(userId, params.accountId, account, extraction, sourceText, new Set(), batchId);
+    const validation = this.runValidation(userId, params.accountId, account, extraction, sourceText, new Set(), batchId, provider !== PARSER);
+    const rows = validation.rows.map(row => ({ ...row, narration: narrations?.[row.index] ?? null }));
+    const categories = await this.suggestCategories(userId, rows);
 
     this.db.prepare(`
       INSERT INTO ai_import_batches (
@@ -127,57 +110,64 @@ export class AiImportService {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       batchId, userId, params.accountId, kind, source.format, params.fileName ?? null,
-      this.provider.name, response.model, validation.currency,
+      provider, model, validation.currency,
       validation.openingBalance, validation.closingBalance, validation.statedTotal,
       validation.reconciliation.status, validation.reconciliation.diff,
       extraction.period_start, extraction.period_end, sourceText
     );
 
-    const insertRow = this.db.prepare(`
-      INSERT INTO ai_import_rows (id, batch_id, user_id, row_index, raw_json, date, amount, direction, merchant, balance_after, status, reasons)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const insertRows = this.db.prepare(`
+      INSERT INTO ai_import_rows (
+        id, batch_id, user_id, row_index, raw_json, date, amount, direction, merchant, narration,
+        balance_after, category_id, category_source, status, reasons
+      )
+      SELECT value ->> 'id', ?, ?, value ->> 'index', value ->> 'raw', value ->> 'date', value ->> 'amount',
+             value ->> 'direction', value ->> 'merchant', value ->> 'narration', value ->> 'balanceAfter',
+             value ->> 'categoryId', value ->> 'categorySource', value ->> 'status', value ->> 'reasons'
+      FROM json_each(?)
     `);
-    for (const row of validation.rows) {
-      insertRow.run(
-        newId('air'), batchId, userId, row.index, JSON.stringify(row.raw), row.date, row.amount,
-        row.direction, row.merchant, row.balanceAfter, row.status, JSON.stringify(row.reasons)
-      );
+    const stored = rows.map(row => ({
+      ...row,
+      id: newId('air'),
+      raw: JSON.stringify(row.raw),
+      reasons: JSON.stringify(row.reasons),
+      categoryId: categories.get(row.index)?.id ?? null,
+      categorySource: categories.get(row.index)?.source ?? null,
+    }));
+    for (let from = 0; from < stored.length; from += ROWS_PER_INSERT) {
+      insertRows.run(batchId, userId, JSON.stringify(stored.slice(from, from + ROWS_PER_INSERT)));
     }
-
-    await this.assignCategories(userId, batchId);
     return this.getBatch(userId, batchId);
   }
 
   /** Rules and merchant history first; the model only fills the gaps, constrained to the user's categories. */
-  private async assignCategories(userId: string, batchId: string) {
-    const rows = this.db.prepare(
-      `SELECT id, row_index, merchant, direction FROM ai_import_rows WHERE batch_id = ? AND user_id = ? ORDER BY row_index`
-    ).all(batchId, userId) as Array<{ id: string; row_index: number; merchant: string; direction: 'debit' | 'credit' }>;
-    const update = this.db.prepare(`UPDATE ai_import_rows SET category_id = ?, category_source = ? WHERE id = ? AND user_id = ?`);
-
+  private async suggestCategories(
+    userId: string,
+    rows: Array<{ index: number; merchant: string; narration: string | null; direction: 'debit' | 'credit' }>
+  ): Promise<Map<number, { id: string; source: 'rule' | 'llm' }>> {
+    const suggested = new Map<number, { id: string; source: 'rule' | 'llm' }>();
     const pending: typeof rows = [];
     for (const row of rows) {
-      const suggested = this.finance.suggestCategory(userId, row.merchant);
-      if (suggested) update.run(suggested, 'rule', row.id, userId);
+      const id = this.finance.suggestCategory(userId, row.merchant, row.narration ?? undefined);
+      if (id) suggested.set(row.index, { id, source: 'rule' });
       else pending.push(row);
     }
-    if (pending.length === 0) return;
+    if (pending.length === 0) return suggested;
 
     try {
       const { categories } = this.finance.getCategories(userId);
       const assigned = await categorizeWithLlm(
         this.provider,
         categories,
-        pending.map(r => ({ index: r.row_index, merchant: r.merchant, direction: r.direction }))
+        pending.map(({ index, merchant, direction }) => ({ index, merchant, direction }))
       );
-      for (const row of pending) {
-        const cat = assigned.get(row.row_index);
-        if (cat) update.run(cat, 'llm', row.id, userId);
-      }
+      const source = this.provider.name === 'offline' ? 'rule' : 'llm';
+      for (const [index, id] of assigned) suggested.set(index, { id, source });
     } catch (err) {
       // Categorisation is a convenience; a failure leaves rows uncategorised.
       console.warn('[AI] Categorisation failed:', err instanceof Error ? err.message : err);
     }
+    return suggested;
   }
 
   private runValidation(
@@ -187,7 +177,8 @@ export class AiImportService {
     extraction: Extraction,
     sourceText: string | null,
     userEdited: Set<number>,
-    batchId: string
+    batchId: string,
+    readByModel: boolean
   ): ValidationResult {
     const ownPostings = new Set(
       (this.db.prepare(`SELECT transaction_id FROM ai_import_rows WHERE batch_id = ? AND transaction_id IS NOT NULL`).all(batchId) as any[]).map(r => r.transaction_id)
@@ -195,7 +186,8 @@ export class AiImportService {
     return validateExtraction(extraction, {
       today: todayIso(this.now()),
       accountCurrency: account.currency || 'INR',
-      balanceConvention: account.type === 'credit_card' ? 'owed' : 'asset',
+      balanceConvention: conventionOf(account),
+      readByModel,
       sourceText,
       userEditedIndices: userEdited,
       isLedgerDuplicate: row => {
@@ -233,20 +225,28 @@ export class AiImportService {
       rows: rows.map(r => JSON.parse(r.raw_json) as ExtractedRow),
     };
     const edited = new Set<number>(rows.flatMap((r, i) => (r.user_edited ? [i] : [])));
-    const result = this.runValidation(userId, batch.account_id, account, extraction, batch.source_text, edited, batchId);
+    const result = this.runValidation(userId, batch.account_id, account, extraction, batch.source_text, edited, batchId, batch.provider !== PARSER);
 
-    const update = this.db.prepare(`
-      UPDATE ai_import_rows SET date = ?, amount = ?, direction = ?, merchant = ?, balance_after = ?, status = ?, reasons = ?
-      WHERE id = ? AND user_id = ?
-    `);
-    result.rows.forEach((v, i) => {
+    const changed = result.rows.flatMap((v, i) => {
       const stored = rows[i];
-      if (stored.status === 'posted' || stored.status === 'skipped') return;
+      if (stored.status === 'posted' || stored.status === 'skipped') return [];
       const status = v.status === 'review' && stored.approved && isApprovable(v.reasons) ? 'validated' : v.status;
-      update.run(v.date, v.amount, v.direction, v.merchant, v.balanceAfter, status, JSON.stringify(v.reasons), stored.id, userId);
+      const next = { date: v.date, amount: v.amount, direction: v.direction, merchant: v.merchant, balance_after: v.balanceAfter, status, reasons: JSON.stringify(v.reasons) };
+      return Object.entries(next).every(([column, value]) => stored[column] === value) ? [] : [{ id: stored.id, ...next }];
     });
-    this.db.prepare(`UPDATE ai_import_batches SET reconciliation_status = ?, reconciliation_diff = ? WHERE id = ? AND user_id = ?`)
-      .run(result.reconciliation.status, result.reconciliation.diff, batchId, userId);
+    if (changed.length) {
+      this.db.prepare(`
+        UPDATE ai_import_rows
+        SET date = j.value ->> 'date', amount = j.value ->> 'amount', direction = j.value ->> 'direction', merchant = j.value ->> 'merchant',
+            balance_after = j.value ->> 'balance_after', status = j.value ->> 'status', reasons = j.value ->> 'reasons'
+        FROM json_each(?) AS j
+        WHERE ai_import_rows.id = j.value ->> 'id' AND ai_import_rows.user_id = ?
+      `).run(JSON.stringify(changed), userId);
+    }
+    if (batch.reconciliation_status !== result.reconciliation.status || batch.reconciliation_diff !== result.reconciliation.diff) {
+      this.db.prepare(`UPDATE ai_import_batches SET reconciliation_status = ?, reconciliation_diff = ? WHERE id = ? AND user_id = ?`)
+        .run(result.reconciliation.status, result.reconciliation.diff, batchId, userId);
+    }
     return result;
   }
 
@@ -299,6 +299,16 @@ export class AiImportService {
     this.db.prepare(`UPDATE ai_import_rows SET approved = 1 WHERE id = ? AND user_id = ?`).run(rowId, userId);
     this.revalidate(userId, row.batch_id);
     return this.getBatch(userId, row.batch_id);
+  }
+
+  /** Approves the rows whose only open point is that the document prints no balance to check them against. */
+  approveUnverified(userId: string, batchId: string): ImportBatchView {
+    this.revalidate(userId, batchId); // ownership check, and so that the reasons are current
+    const only: ReasonCode[] = ['no_balance_evidence'];
+    this.db.prepare(`UPDATE ai_import_rows SET approved = 1 WHERE batch_id = ? AND user_id = ? AND status = 'review' AND reasons = ?`)
+      .run(batchId, userId, JSON.stringify(only));
+    this.revalidate(userId, batchId);
+    return this.getBatch(userId, batchId);
   }
 
   /** skip: real row, but don't post it (e.g. already in ledger). remove: not in the document at all. */
@@ -359,7 +369,7 @@ export class AiImportService {
         date: row.date,
         merchantName: row.merchant,
         categoryId: row.category_id && categoryIds.has(row.category_id) ? row.category_id : undefined,
-        notes: `Imported via AI (${batch.source_kind})`,
+        notes: row.narration ?? (batch.provider === PARSER ? 'Imported from a bank statement' : `Imported via AI (${batch.source_kind})`),
       });
       this.db.prepare(`UPDATE ai_import_rows SET status = 'posted', transaction_id = ? WHERE id = ? AND user_id = ?`)
         .run(tx?.id ?? null, rowId, userId);
@@ -369,6 +379,17 @@ export class AiImportService {
     const open = this.db.prepare(`SELECT COUNT(*) as c FROM ai_import_rows WHERE batch_id = ? AND status IN ('validated', 'review')`).get(batchId) as any;
     if (open.c === 0) this.db.prepare(`UPDATE ai_import_batches SET status = 'completed' WHERE id = ? AND user_id = ?`).run(batchId, userId);
     return { posted, refused, batch: this.getBatch(userId, batchId) };
+  }
+
+  /** For when the wrong account was picked. The rows are checked again for the new one, and approvals start over. */
+  changeAccount(userId: string, batchId: string, accountId: string): ImportBatchView {
+    if (!this.finance.getAccountById(accountId, userId)) throw new Error('Forbidden: target account not found');
+    const { rows } = this.getBatch(userId, batchId); // ownership check
+    if (rows.some(row => row.status === 'posted')) throw new Error('Some rows are in the ledger already, so the account can no longer be changed');
+    this.db.prepare(`UPDATE ai_import_batches SET account_id = ? WHERE id = ? AND user_id = ?`).run(accountId, batchId, userId);
+    this.db.prepare(`UPDATE ai_import_rows SET approved = 0 WHERE batch_id = ? AND user_id = ?`).run(batchId, userId);
+    this.revalidate(userId, batchId);
+    return this.getBatch(userId, batchId);
   }
 
   discardBatch(userId: string, batchId: string) {
@@ -396,6 +417,9 @@ export class AiImportService {
     const b = this.db.prepare(`SELECT * FROM ai_import_batches WHERE id = ? AND user_id = ?`).get(batchId, userId) as any;
     if (!b) throw new Error('Forbidden: import batch not found');
     const rows = this.db.prepare(`SELECT * FROM ai_import_rows WHERE batch_id = ? AND user_id = ? ORDER BY row_index`).all(batchId, userId) as any[];
+    const convention = conventionOf(this.finance.getAccountById(b.account_id, userId) ?? { type: '' });
+    const fitsOther = b.reconciliation_status === 'mismatch'
+      && fitsOtherAccountType({ opening: b.opening_balance, closing: b.closing_balance, diff: b.reconciliation_diff, currency: b.currency });
     return {
       id: b.id,
       accountId: b.account_id,
@@ -409,6 +433,7 @@ export class AiImportService {
       closingBalance: b.closing_balance,
       statedTotal: b.stated_total,
       reconciliation: { status: b.reconciliation_status, diff: b.reconciliation_diff },
+      wrongAccountType: fitsOther ? (convention === 'asset' ? 'needs_card' : 'needs_bank') : null,
       status: b.status,
       createdAt: b.created_at,
       rows: rows.map(r => {
@@ -420,6 +445,7 @@ export class AiImportService {
           amount: r.amount,
           direction: r.direction,
           merchant: r.merchant,
+          narration: r.narration,
           balanceAfter: r.balance_after,
           categoryId: r.category_id,
           categorySource: r.category_source,

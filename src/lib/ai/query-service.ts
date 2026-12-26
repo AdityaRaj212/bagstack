@@ -5,7 +5,13 @@ import { QueryArgError, QueryExecutor, type QueryResult } from './query-tools';
 
 export type AskResult =
   | ({ ok: true } & QueryResult)
-  | { ok: false; answer: string; tool: string | null };
+  | {
+      ok: false;
+      answer: string;
+      tool: string | null;
+      /** What was wrong with the model's choice. For tests and evals, not for the user. */
+      reason?: string;
+    };
 
 /**
  * Natural-language questions -> one typed, read-only query tool.
@@ -33,13 +39,13 @@ export async function askQuestion(
 
   const call = choice.data;
   if (!call) {
-    return { ok: false, answer: "I can only answer questions about your spending, income and balances, and that one didn't map to a query I support.", tool: null };
+    return { ok: false, answer: "I can't answer that one yet. You can ask about your spending, income, savings, account balances or recent transactions.", tool: null };
   }
   try {
     return { ok: true, ...executor.execute(call.name, call.input) };
   } catch (err) {
     if (err instanceof QueryArgError) {
-      return { ok: false, answer: `I couldn't run that query safely (${err.message}). Try rephrasing.`, tool: call.name };
+      return { ok: false, answer: "I didn't quite get that. Try asking in a different way, for example: How much did I spend on food last month?", tool: call.name, reason: err.message };
     }
     throw err;
   }

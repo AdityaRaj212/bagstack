@@ -1,26 +1,26 @@
-## Eval results: provider=offline + fault injection
+## Eval results: provider=offline (offline) + fault injection
 
-| Metric                                    | Value             |
-|-------------------------------------------|-------------------|
-| Samples (statements + receipts)           | 33                |
-| Labelled rows / extracted rows            | 274 / 279         |
-| Field accuracy: date                      | 94.5%             |
-| Field accuracy: amount                    | 89.8%             |
-| Field accuracy: direction                 | 94.9%             |
-| Field accuracy: merchant                  | 96.0%             |
-| Category accuracy (labelled rows)         | 95.1%             |
-| Rows validated                            | 108               |
-| Rows held for review by validation        | 171               |
-| Ledger postings after confirm             | 108 (108 correct) |
-| **Unreconciled postings reaching ledger** | **0**             |
-| Postable rows held for manual review      | 150               |
-| Faults injected                           | 55                |
-| Errors                                    | 0                 |
-| NL questions: tool choice correct         | 100.0% of 20      |
-| NL questions: result correct              | 100.0% of 20      |
-| Model calls / tokens in / out             | 85 / 0 / 0        |
-| Cost (USD)                                | $0.0000           |
-| Avg latency per call                      | 0 ms              |
+| Metric                                          | Value              |
+|-------------------------------------------------|--------------------|
+| Samples (statements + receipts)                 | 33                 |
+| Labelled rows / extracted rows                  | 274 / 279          |
+| Field accuracy: date                            | 94.5%              |
+| Field accuracy: amount                          | 89.8%              |
+| Field accuracy: direction                       | 94.9%              |
+| Field accuracy: merchant                        | 96.0%              |
+| Category accuracy (labelled rows)               | 95.1%              |
+| Rows validated                                  | 108                |
+| Rows held for review by validation              | 171                |
+| Ledger postings after confirm                   | 108 (108 correct)  |
+| **Unreconciled postings reaching ledger**       | **0**              |
+| Postable rows held for manual review            | 150                |
+| Faults injected                                 | 55                 |
+| Errors                                          | 0                  |
+| NL questions: tool choice correct               | 100.0% of 20       |
+| NL questions: result correct                    | 100.0% of 20       |
+| Model calls (live / replayed) / tokens in / out | 85 (0 / 0) / 0 / 0 |
+| Cost billed / at paid list price (USD)          | $0.0000 / $0.0000  |
+| Avg latency per call                            | 0 ms               |
 
 ### Validation reasons
 

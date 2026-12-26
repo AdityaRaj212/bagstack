@@ -108,6 +108,50 @@ describe('AiImportService', () => {
     expect(finance.getAccountById(card, userId)!.current_balance).toBe(130000);
   });
 
+  it('says when a card statement went to a bank account, and lets it be moved without reading it again', async () => {
+    const add = (type: 'savings' | 'credit_card', owner = userId) => finance.createAccount({ userId: owner, name: type, type, openingBalance: 0 })!.id;
+    const [bank, card] = [add('savings'), add('credit_card')];
+    const text = ['Previous Balance: 0.00', '02/05/2026  SAMPLE FOODS        950.05 Dr', '05/05/2026  REFUND              4.00 Cr', 'Total Amount Due: 946.00'].join('\n');
+    const service = new AiImportService(new OfflineProvider(), db, now);
+    const batch = await service.extract(userId, { accountId: bank, kind: 'statement', source: { format: 'text', text } });
+    const ids = batch.rows.map(r => r.id);
+    expect(batch).toMatchObject({ wrongAccountType: 'needs_card', reconciliation: { status: 'mismatch', diff: 189205 } });
+    expect(service.approveUnverified(userId, batch.id).rows.every(r => r.status === 'review')).toBe(true);
+    expect(service.confirm(userId, batch.id, ids).posted).toBe(0); // the hint alone changes nothing
+
+    db.prepare("INSERT INTO users (id, email, name) VALUES ('stranger', 's@t.local', 's')").run();
+    expect(() => service.changeAccount(userId, batch.id, add('credit_card', 'stranger'))).toThrow(/Forbidden/);
+    expect(() => service.changeAccount('stranger', batch.id, card)).toThrow(/Forbidden/);
+
+    const moved = service.changeAccount(userId, batch.id, card);
+    expect(moved).toMatchObject({ accountId: card, wrongAccountType: null, reconciliation: { status: 'rounded', diff: -5 } });
+    expect(service.confirm(userId, batch.id, ids).posted).toBe(2);
+    expect(finance.getAccountById(card, userId)!.current_balance).toBe(94605);
+    expect(finance.getAccountById(bank, userId)!.current_balance).toBe(0);
+    expect(() => service.changeAccount(userId, batch.id, bank)).toThrow(/already/);
+  });
+
+  it('has no other account to suggest when rows are simply missing', async () => {
+    const batch = await extract(new ScriptedProvider({ ...EXTRACTION, rows: EXTRACTION.rows.slice(0, 2) }));
+    expect(batch).toMatchObject({ wrongAccountType: null, reconciliation: { status: 'mismatch' } });
+  });
+
+  it('posts a card statement whose total due is rounded', async () => {
+    const card = finance.createAccount({ userId, name: 'Card', type: 'credit_card', openingBalance: 0 })!.id;
+    const text = [
+      'Previous Balance: 0.00',
+      '02/05/2026  SAMPLE FOODS        950.05 Dr',
+      '05/05/2026  REFUND              4.00 Cr',
+      'Total Amount Due: 946.00',
+    ].join('\n');
+    const service = new AiImportService(new OfflineProvider(), db, now);
+    const batch = await service.extract(userId, { accountId: card, kind: 'statement', source: { format: 'text', text } });
+    expect(batch.reconciliation).toEqual({ status: 'rounded', diff: -5 });
+    const ids = batch.rows.map(r => r.id);
+    expect(service.confirm(userId, batch.id, ids).posted).toBe(2);
+    expect(finance.getAccountById(card, userId)!.current_balance).toBe(94605); // the exact sum, not the rounded one
+  });
+
   it('refuses to post anything from a statement that does not reconcile', async () => {
     const tampered: Extraction = { ...EXTRACTION, rows: EXTRACTION.rows.slice(0, 2) }; // model dropped a row
     const service = new AiImportService(new ScriptedProvider(tampered), db, now);

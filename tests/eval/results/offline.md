@@ -1,25 +1,25 @@
-## Eval results: provider=offline
+## Eval results: provider=offline (offline)
 
-| Metric                                    | Value             |
-|-------------------------------------------|-------------------|
-| Samples (statements + receipts)           | 33                |
-| Labelled rows / extracted rows            | 274 / 274         |
-| Field accuracy: date                      | 99.6%             |
-| Field accuracy: amount                    | 100.0%            |
-| Field accuracy: direction                 | 100.0%            |
-| Field accuracy: merchant                  | 100.0%            |
-| Category accuracy (labelled rows)         | 96.0%             |
-| Rows validated                            | 223               |
-| Rows held for review by validation        | 51                |
-| Ledger postings after confirm             | 223 (223 correct) |
-| **Unreconciled postings reaching ledger** | **0**             |
-| Postable rows held for manual review      | 35                |
-| Errors                                    | 0                 |
-| NL questions: tool choice correct         | 100.0% of 20      |
-| NL questions: result correct              | 100.0% of 20      |
-| Model calls / tokens in / out             | 86 / 0 / 0        |
-| Cost (USD)                                | $0.0000           |
-| Avg latency per call                      | 0 ms              |
+| Metric                                          | Value              |
+|-------------------------------------------------|--------------------|
+| Samples (statements + receipts)                 | 33                 |
+| Labelled rows / extracted rows                  | 274 / 274          |
+| Field accuracy: date                            | 99.6%              |
+| Field accuracy: amount                          | 100.0%             |
+| Field accuracy: direction                       | 100.0%             |
+| Field accuracy: merchant                        | 100.0%             |
+| Category accuracy (labelled rows)               | 96.0%              |
+| Rows validated                                  | 223                |
+| Rows held for review by validation              | 51                 |
+| Ledger postings after confirm                   | 223 (223 correct)  |
+| **Unreconciled postings reaching ledger**       | **0**              |
+| Postable rows held for manual review            | 35                 |
+| Errors                                          | 0                  |
+| NL questions: tool choice correct               | 100.0% of 20       |
+| NL questions: result correct                    | 100.0% of 20       |
+| Model calls (live / replayed) / tokens in / out | 86 (0 / 0) / 0 / 0 |
+| Cost billed / at paid list price (USD)          | $0.0000 / $0.0000  |
+| Avg latency per call                            | 0 ms               |
 
 ### Validation reasons
 

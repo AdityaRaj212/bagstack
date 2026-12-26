@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { getDb, syncTurso } from './db';
+import { toMonthKey } from './date';
 import { toMinorUnits, addMoney, subtractMoney, sumMoney } from './money';
 
 export interface CreateAccountDTO {
@@ -1423,8 +1424,7 @@ export class FinanceService {
       remainingPrincipal -= principalComponent;
       totalInterest += interestComponent;
 
-      const dateObj = new Date(year, month - 1 + i, 1);
-      const paymentDate = dateObj.toISOString().substring(0, 7);
+      const paymentDate = toMonthKey(new Date(year, month - 1 + i, 1));
 
       schedule.push({
         monthNumber: i,
@@ -2518,7 +2518,7 @@ export class FinanceService {
 
     for (let i = numMonths - 1; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const mStr = d.toISOString().substring(0, 7);
+      const mStr = toMonthKey(d);
 
       const rows = this.db.prepare(`
         SELECT type, COALESCE(SUM(amount), 0) as total
@@ -2756,10 +2756,10 @@ export class FinanceService {
 
   getDeterministicInsights(userId: string) {
     const insights = [];
-    const currentMonth = new Date().toISOString().substring(0, 7);
-    const d = new Date();
-    d.setMonth(d.getMonth() - 1);
-    const prevMonth = d.toISOString().substring(0, 7);
+    const now = new Date();
+    const currentMonth = toMonthKey(now);
+    // From the 1st: a month back from 31 December is "31 November", which rolls over to 1 December
+    const prevMonth = toMonthKey(new Date(now.getFullYear(), now.getMonth() - 1, 1));
 
     const currentMetrics = this.getDashboardMetrics(userId, currentMonth);
     const prevMetrics = this.getDashboardMetrics(userId, prevMonth);

@@ -12,6 +12,14 @@ const MONTH_NAMES_SHORT = [
 const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 /**
+ * The YYYY-MM month a Date falls in, by local time. `toISOString()` converts to UTC first, which turns
+ * midnight on the 1st in India into the previous month.
+ */
+export function toMonthKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
  * Parses any date string (YYYY-MM-DD or ISO timestamp) into year, month (1-indexed), day
  */
 export function parseDateParts(dateStr?: string | null): { year: number; month: number; day: number } | null {
@@ -91,6 +99,33 @@ export function formatMonthYear(monthStr?: string | null): string {
     }
   }
   return monthStr;
+}
+
+/**
+ * Formats date into words (e.g. "8 Sep 2026"), for reading rather than for tables.
+ */
+export function formatDateWords(dateStr?: string | null): string {
+  const parsed = parseDateParts(dateStr);
+  if (!parsed) return dateStr ?? '';
+  return `${parsed.day} ${MONTH_NAMES_SHORT[parsed.month - 1]} ${parsed.year}`;
+}
+
+/**
+ * Formats a range in as few words as it needs: "Nov 2026" for a whole month, "2026" for a whole year,
+ * "8 Sep 2026" for one day, otherwise "1 Dec to 26 Dec 2026".
+ */
+export function formatPeriod(start: string, end: string): string {
+  const a = parseDateParts(start);
+  const b = parseDateParts(end);
+  if (!a || !b) return `${start} to ${end}`;
+  if (start === end) return formatDateWords(start);
+  const wholeMonths = a.day === 1 && b.day === new Date(b.year, b.month, 0).getDate();
+  if (a.year === b.year) {
+    if (wholeMonths && a.month === b.month) return formatMonthYear(start);
+    if (wholeMonths && a.month === 1 && b.month === 12) return String(a.year);
+    return `${a.day} ${MONTH_NAMES_SHORT[a.month - 1]} to ${formatDateWords(end)}`;
+  }
+  return `${formatDateWords(start)} to ${formatDateWords(end)}`;
 }
 
 /**

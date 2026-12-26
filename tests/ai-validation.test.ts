@@ -93,6 +93,16 @@ describe('validateExtraction', () => {
     expect(res.rows[1].amount).toBe(5025);
   });
 
+  it('holds rows whose date breaks the order, when a model read them', () => {
+    const doc = (...days: string[]) => statement(days.map(day => row(`2026-05-${day}`, '10.00', 'debit')), { opening_balance: '100.00', closing_balance: `${100 - 10 * days.length}.00` });
+    const held = (...days: string[]) => validateExtraction(doc(...days), { ...ctx, readByModel: true }).rows.flatMap((r, i) => (r.reasons.includes('date_out_of_order') ? [i] : []));
+    expect(held('01', '02', '09', '03', '04')).toEqual([2, 3]);
+    expect(held('09', '08', '01', '07', '07')).toEqual([2, 3]); // newest first
+    expect(held('01', '01', '02', '05')).toEqual([]);
+    expect(held('05', '05', '02', '01')).toEqual([]);
+    expect(validateExtraction(doc('01', '09', '03'), ctx).rows.every(r => r.status === 'validated')).toBe(true); // our own parser copies dates
+  });
+
   it('sends every row to review when the statement does not reconcile', () => {
     const res = validateExtraction(
       statement([row('2026-05-02', '100.00', 'debit'), row('2026-05-03', '50.00', 'debit')], {
@@ -107,6 +117,41 @@ describe('validateExtraction', () => {
 
   describe('credit card balances (amount owed)', () => {
     const owed = { ...ctx, balanceConvention: 'owed' as const };
+
+    describe('a total due in whole rupees', () => {
+      const bill = (due: string, purchase = '950.05') => card([row('2026-05-02', purchase, 'debit'), row('2026-05-03', '4.00', 'credit')], '0.00', due);
+
+      it('is right when it is the exact sum rounded', () => {
+        const res = validateExtraction(bill('946.00'), owed);
+        expect(res.reconciliation).toEqual({ status: 'rounded', diff: -5 });
+        expect(res.rows.map(r => [r.status, r.reasons])).toEqual([['validated', []], ['validated', []]]);
+        expect(validateExtraction(bill('947.00', '950.50'), owed).reconciliation).toEqual({ status: 'rounded', diff: 50 });
+      });
+
+      it.each([
+        ['off by more than rounding', '947.00', '950.05'],
+        ['a rupee out', '946.00', '951.00'],
+        ['off by paise, on a total that shows paise', '946.10', '950.05'],
+      ])('does not match when it is %s', (_, due, purchase) => {
+        expect(validateExtraction(bill(due, purchase), owed).reconciliation.status).toBe('mismatch');
+      });
+
+      it('works the same on bank statements, whatever the bank', () => {
+        expect(validateExtraction(card([row('2026-05-02', '4.05', 'credit')], '100.00', '104.00'), ctx).reconciliation).toEqual({ status: 'rounded', diff: -5 });
+      });
+
+      it('is not for receipts: a shop that rounds the bill is paid the rounded amount', () => {
+        const receipt = (amount: string) => validateExtraction({ ...card([row('2026-05-02', amount, 'debit')], '', ''), document_type: 'receipt', opening_balance: null, closing_balance: null, stated_total: '250.00' }, ctx).reconciliation.status;
+        expect([receipt('250.00'), receipt('249.60')]).toEqual(['balanced', 'mismatch']);
+      });
+
+      it('does not excuse a running balance that is off by paise', () => {
+        const doc = card([row('2026-05-02', '4.05', 'credit', '104.00'), row('2026-05-03', '1.00', 'credit', '105.05')], '100.00', '105.00');
+        const res = validateExtraction(doc, ctx);
+        expect(res.reconciliation.status).toBe('rounded');
+        expect(res.rows.every(r => r.reasons.includes('balance_chain_break'))).toBe(true);
+      });
+    });
     const card = (rows: ReturnType<typeof row>[], opening: string, closing: string) =>
       statement(rows, { opening_balance: opening, closing_balance: closing });
 

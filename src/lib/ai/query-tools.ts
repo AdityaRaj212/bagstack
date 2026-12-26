@@ -2,7 +2,8 @@ import { z } from 'zod';
 import type { DatabaseSync } from 'node:sqlite';
 import { FinanceService } from '../finance-service';
 import { formatMoney } from '../money';
-import { formatDateDMY } from '../date';
+import { formatDateDMY, formatDateWords, formatPeriod } from '../date';
+import { periodName, periodText, plural, shareOf, withBars, type AnswerRow, type AnswerView } from './answer-view';
 import type { ToolDefinition } from './provider';
 import { isValidIsoDate } from './validation';
 
@@ -37,20 +38,25 @@ export type Period = z.infer<typeof PeriodSchema>;
 function buildArgSchemas(categoryNames: [string, ...string[]]) {
   const category = z.enum(categoryNames).nullable().describe('Category name from the list, or null for all categories');
   const limit = z.number().int().nullable().describe('Max rows to return (1-50), null for default');
+  const merchants = z
+    .array(z.string())
+    .nullable()
+    .describe('Merchant name fragments, e.g. ["Uber"]. Several are combined into one result. Null for all merchants');
   return {
     total_spending: z.strictObject({
       period: PeriodSchema,
       category,
-      merchant: z.string().nullable().describe('Merchant name fragment, or null'),
+      merchants,
     }),
     total_income: z.strictObject({ period: PeriodSchema, category }),
+    net_savings: z.strictObject({ period: PeriodSchema }),
     spending_by_category: z.strictObject({ period: PeriodSchema, limit }),
     top_merchants: z.strictObject({ period: PeriodSchema, limit }),
     account_balances: z.strictObject({}),
     list_transactions: z.strictObject({
       period: PeriodSchema,
       category,
-      merchant: z.string().nullable(),
+      merchants,
       direction: z.enum(['debit', 'credit']).nullable().describe('debit = spending, credit = income'),
       limit,
     }),
@@ -65,8 +71,9 @@ function buildArgSchemas(categoryNames: [string, ...string[]]) {
 export type QueryToolName = keyof ReturnType<typeof buildArgSchemas>;
 
 const DESCRIPTIONS: Record<QueryToolName, string> = {
-  total_spending: 'Total amount spent (expenses) in a period, optionally for one category (includes its subcategories) or merchant.',
+  total_spending: 'Total amount spent (expenses) in a period, optionally for one category (includes its subcategories) or for one or more merchants.',
   total_income: 'Total income received in a period, optionally for one income category.',
+  net_savings: 'How much was saved in a period: total income minus total spending.',
   spending_by_category: 'Breakdown of spending by top-level category for a period, largest first.',
   top_merchants: 'Merchants with the highest total spending in a period.',
   account_balances: 'Current balance of every active account and the net total.',
@@ -80,7 +87,10 @@ export interface QueryResult {
   args: unknown;
   /** Primary numeric answer in minor units (or a count), used for scoring. */
   value: number | null;
+  /** The answer in one sentence. */
   answer: string;
+  /** The same answer, laid out for the page. */
+  view: AnswerView;
   data: unknown;
 }
 
@@ -120,6 +130,45 @@ export function resolvePeriod(p: Period, today: string): { start: string; end: s
 
 export class QueryArgError extends Error {}
 
+const MAX_MERCHANTS = 10;
+
+function isBlank(v: unknown): boolean {
+  return v === null || v === undefined || (typeof v === 'string' && /^(?:none|null)?$/i.test(v.trim()));
+}
+
+/**
+ * Forgives the ways models phrase "nothing here": leaving a nullable argument out,
+ * writing "None" or "" for null, or adding an extra empty field. Never changes what was
+ * asked for: an unexpected field that holds a value is kept so strict parsing rejects it,
+ * because ignoring a filter would present an unfiltered figure as if it were filtered.
+ */
+export function normalizeArgs(schema: z.ZodObject, raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const input = raw as Record<string, unknown>;
+  const fields = schema.shape as Record<string, z.ZodType>;
+  const known = (k: string) => Object.prototype.hasOwnProperty.call(fields, k);
+  if (Object.keys(input).some(k => !known(k) && !isBlank(input[k]))) return raw;
+
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(fields)) {
+    const value = Object.prototype.hasOwnProperty.call(input, key) ? input[key] : undefined;
+    if (field instanceof z.ZodObject) out[key] = normalizeArgs(field, value);
+    else if (!(field instanceof z.ZodNullable)) out[key] = value;
+    else {
+      const inner = field.unwrap();
+      if (inner instanceof z.ZodArray) {
+        const list = (Array.isArray(value) ? value : [value]).filter(v => !isBlank(v));
+        out[key] = list.length ? list : null;
+      } else {
+        // A category may really be called "None"
+        const literal = inner instanceof z.ZodEnum && inner.safeParse(value).success;
+        out[key] = isBlank(value) && !literal ? null : value;
+      }
+    }
+  }
+  return out;
+}
+
 /** Strict tool schemas reject numeric bounds; ranges are clamped in the executors instead. */
 function stripNumericBounds(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(stripNumericBounds);
@@ -130,6 +179,18 @@ function stripNumericBounds(node: unknown): unknown {
     out[k] = stripNumericBounds(v);
   }
   return out;
+}
+
+const lowerFirst = (s: string) => (/^(This|Last|All) /.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+
+/** Says what is unusual about an account's place in the list. */
+function accountDetail({ type, worth, include_in_net_worth }: { type: string; worth: number; include_in_net_worth: number }): string {
+  const kind = type.replace(/_/g, ' ');
+  return [
+    kind[0].toUpperCase() + kind.slice(1),
+    type === 'credit_card' ? worth > 0 && 'paid in advance' : worth < 0 && type !== 'loan' && type !== 'liability' && 'overdrawn',
+    !include_in_net_worth && 'not counted in the total',
+  ].filter(Boolean).join(', ');
 }
 
 export class QueryExecutor {
@@ -163,7 +224,7 @@ export class QueryExecutor {
   /** Validates model-supplied arguments and runs the matching read-only query. */
   execute(name: string, rawArgs: unknown): QueryResult {
     if (!this.isTool(name)) throw new QueryArgError(`Unknown tool ${name}`);
-    const parsed = this.schemas[name].safeParse(rawArgs);
+    const parsed = this.schemas[name].safeParse(normalizeArgs(this.schemas[name], rawArgs));
     if (!parsed.success) throw new QueryArgError(`Invalid arguments for ${name}: ${parsed.error.issues[0]?.message}`);
     const args = parsed.data as any;
 
@@ -172,6 +233,8 @@ export class QueryExecutor {
         return this.totalByType('expense', name, args);
       case 'total_income':
         return this.totalByType('income', name, args);
+      case 'net_savings':
+        return this.netSavings(args);
       case 'spending_by_category':
         return this.spendingByCategory(args);
       case 'top_merchants':
@@ -201,7 +264,14 @@ export class QueryExecutor {
     return [...ids];
   }
 
-  private sumExpenses(start: string, end: string, catIds: string[] | null, merchant: string | null, type: 'expense' | 'income' = 'expense') {
+  /** JSON array for json_each, or null for no filter. Matching any fragment is enough, so no row counts twice. */
+  private merchantFilter(merchants: string[] | null | undefined): string | null {
+    if (!merchants) return null;
+    if (merchants.length > MAX_MERCHANTS) throw new QueryArgError(`Too many merchants (max ${MAX_MERCHANTS})`);
+    return JSON.stringify(merchants.map(m => m.trim()));
+  }
+
+  private sumExpenses(start: string, end: string, catIds: string[] | null, merchants: string | null, type: 'expense' | 'income' = 'expense') {
     // Static SQL; the optional filters are bound to placeholders, never interpolated.
     const catJson = catIds ? JSON.stringify(catIds) : null;
     const row = this.db.prepare(`
@@ -209,22 +279,55 @@ export class QueryExecutor {
       FROM transactions
       WHERE user_id = ? AND type = ? AND is_deleted = 0 AND date >= ? AND date <= ?
         AND (? IS NULL OR category_id IN (SELECT value FROM json_each(?)))
-        AND (? IS NULL OR LOWER(merchant_name) LIKE '%' || LOWER(?) || '%')
-    `).get(this.userId, type, start, end, catJson, catJson, merchant, merchant) as { total: number; count: number };
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) m WHERE LOWER(merchant_name) LIKE '%' || LOWER(m.value) || '%'))
+    `).get(this.userId, type, start, end, catJson, catJson, merchants, merchants) as { total: number; count: number };
     return row;
   }
 
-  private totalByType(type: 'expense' | 'income', tool: QueryToolName, args: { period: Period; category: string | null; merchant?: string | null }): QueryResult {
+  private totalByType(type: 'expense' | 'income', tool: QueryToolName, args: { period: Period; category: string | null; merchants?: string[] | null }): QueryResult {
     const p = resolvePeriod(args.period, this.today);
-    const { total, count } = this.sumExpenses(p.start, p.end, this.categoryIds(args.category), args.merchant ?? null, type);
-    const what = `${args.category ? ` on ${args.category}` : ''}${args.merchant ? ` at ${args.merchant}` : ''}`;
+    const { total, count } = this.sumExpenses(p.start, p.end, this.categoryIds(args.category), this.merchantFilter(args.merchants), type);
+    const what = `${args.category ? ` on ${args.category}` : ''}${args.merchants ? ` at ${args.merchants.join(' and ')}` : ''}`;
     const verb = type === 'expense' ? 'You spent' : 'You received';
     return {
       tool,
       args,
       value: total,
       answer: `${verb} ${this.money(total)}${what} ${p.label} (${count} transaction${count === 1 ? '' : 's'}).`,
+      view: {
+        title: `${type === 'expense' ? 'You spent' : 'You received'}${what}`,
+        period: periodText({ ...args.period, ...p }),
+        amount: total,
+        note: count === 0 ? 'Nothing recorded for this.' : `Across ${plural(count, type === 'expense' ? 'payment' : 'deposit')}`,
+        currency: this.currency,
+        sections: [],
+      },
       data: { start: p.start, end: p.end, total, count },
+    };
+  }
+
+  /** Same definition as the dashboard: income minus expenses, transfers excluded. */
+  private netSavings(args: { period: Period }): QueryResult {
+    const p = resolvePeriod(args.period, this.today);
+    const income = this.sumExpenses(p.start, p.end, null, null, 'income').total;
+    const spending = this.sumExpenses(p.start, p.end, null, null).total;
+    const net = income - spending;
+    const detail = `${this.money(income)} income, ${this.money(spending)} spending`;
+    return {
+      tool: 'net_savings',
+      args,
+      value: net,
+      answer: net >= 0
+        ? `You saved ${this.money(net)} ${p.label} (${detail}).`
+        : `You spent ${this.money(-net)} more than you earned ${p.label} (${detail}).`,
+      view: {
+        title: net >= 0 ? 'You saved' : 'You spent more than you earned, by',
+        period: periodText({ ...args.period, ...p }),
+        amount: Math.abs(net),
+        currency: this.currency,
+        sections: [{ rows: withBars([{ label: 'Money in', amount: income }, { label: 'Money out', amount: spending }]) }],
+      },
+      data: { start: p.start, end: p.end, income, spending, net },
     };
   }
 
@@ -242,6 +345,7 @@ export class QueryExecutor {
       LIMIT ?
     `).all(this.userId, p.start, p.end, limit) as Array<{ category: string; total: number }>;
     const top = rows[0];
+    const all = this.sumExpenses(p.start, p.end, null, null).total;
     return {
       tool: 'spending_by_category',
       args,
@@ -249,6 +353,7 @@ export class QueryExecutor {
       answer: rows.length
         ? `Spending by category ${p.label}: ${rows.map(r => `${r.category} ${this.money(r.total)}`).join(', ')}.`
         : `No spending recorded ${p.label}.`,
+      view: this.ranking('Where your money went', args.period, p, all, rows.map(r => ({ label: r.category, amount: r.total, detail: shareOf(r.total, all, 'your spending') }))),
       data: rows,
     };
   }
@@ -271,33 +376,74 @@ export class QueryExecutor {
       answer: rows.length
         ? `Top merchants ${p.label}: ${rows.map(r => `${r.merchant} ${this.money(r.total)}`).join(', ')}.`
         : `No spending recorded ${p.label}.`,
+      view: this.ranking('Where you spent the most', args.period, p, null, rows.map(r => ({ label: r.merchant, amount: r.total, detail: plural(r.count, 'payment') }))),
       data: rows,
     };
   }
 
+  /** Largest first. With the total given, it leads, and whatever the list leaves out is added up in a last row. */
+  private ranking(title: string, period: Period, dates: { start: string; end: string }, total: number | null, rows: AnswerRow[]): AnswerView {
+    const rest = total === null ? 0 : total - rows.reduce((sum, row) => sum + row.amount, 0);
+    const listed = rest > 0 ? [...rows, { label: 'Everything else', amount: rest, detail: shareOf(rest, total!, 'your spending') }] : rows;
+    return {
+      title,
+      period: periodText({ ...period, ...dates }),
+      amount: rows.length && total !== null ? total : undefined,
+      note: rows.length ? undefined : 'No spending recorded.',
+      currency: this.currency,
+      sections: rows.length ? [{ rows: withBars(listed) }] : [],
+    };
+  }
+
+  /** Cards and loans store what is owed as a positive balance. Counted the same way as on the dashboard. */
   private accountBalances(): QueryResult {
     const rows = this.db.prepare(`
       SELECT name, type, current_balance as balance, include_in_net_worth
       FROM accounts WHERE user_id = ? AND archived = 0
       ORDER BY sort_order, name
     `).all(this.userId) as Array<{ name: string; type: string; balance: number; include_in_net_worth: number }>;
-    const total = rows.filter(r => r.include_in_net_worth).reduce((acc, r) => acc + r.balance, 0);
+    const accounts = rows.map(r => {
+      const debt = r.type === 'credit_card' || r.type === 'loan' || r.type === 'liability';
+      const worth = r.type === 'credit_card' ? -r.balance : debt ? -Math.max(0, r.balance) : r.balance;
+      return { ...r, worth, owed: worth < 0 || (debt && worth === 0) };
+    });
+    const sum = (list: typeof accounts) => list.filter(r => r.include_in_net_worth).reduce((acc, r) => acc + r.worth, 0);
+    const total = sum(accounts);
+    const { loans } = this.db.prepare('SELECT COUNT(*) as loans FROM loans WHERE user_id = ? AND outstanding_principal > 0').get(this.userId) as { loans: number };
+    const owed = accounts.filter(r => r.owed);
+    const own = accounts.filter(r => !r.owed);
+    const section = (title: string, list: typeof accounts) => ({
+      title,
+      total: Math.abs(sum(list)),
+      rows: list.map(r => ({ label: r.name, detail: accountDetail(r), amount: Math.abs(r.worth) })),
+    });
     return {
       tool: 'account_balances',
       args: {},
       value: total,
       answer: rows.length
-        ? `${rows.map(r => `${r.name}: ${this.money(r.balance)}`).join(', ')}. Net total ${this.money(total)}.`
+        ? `${accounts.map(r => `${r.name}: ${this.money(Math.abs(r.worth))}${r.owed ? ' owed' : ''}`).join(', ')}. Net total ${this.money(total)}.`
         : 'You have no accounts yet.',
+      view: {
+        title: 'Your total balance',
+        period: rows.length ? `As of ${formatDateWords(this.today)}` : undefined,
+        amount: rows.length ? total : undefined,
+        note: rows.length
+          ? [owed.some(r => r.worth < 0) && 'What is in your accounts, minus what you owe on them.', loans > 0 && 'Loans from the Loans & EMIs page are not counted.'].filter(Boolean).join(' ') || undefined
+          : 'You have no accounts yet.',
+        currency: this.currency,
+        sections: [...(own.length ? [section('Money you have', own)] : []), ...(owed.length ? [section('Money you owe', owed)] : [])],
+      },
       data: { accounts: rows, total },
     };
   }
 
-  private listTransactions(args: { period: Period; category: string | null; merchant: string | null; direction: 'debit' | 'credit' | null; limit: number | null }): QueryResult {
+  private listTransactions(args: { period: Period; category: string | null; merchants: string[] | null; direction: 'debit' | 'credit' | null; limit: number | null }): QueryResult {
     const p = resolvePeriod(args.period, this.today);
     const limit = Math.min(Math.max(args.limit ?? 10, 1), 50);
     const catIds = this.categoryIds(args.category);
     const catJson = catIds ? JSON.stringify(catIds) : null;
+    const merchants = this.merchantFilter(args.merchants);
     const type = args.direction === 'credit' ? 'income' : args.direction === 'debit' ? 'expense' : null;
     const rows = this.db.prepare(`
       SELECT t.date, t.merchant_name as merchant, t.amount, t.type, c.name as category
@@ -306,10 +452,10 @@ export class QueryExecutor {
       WHERE t.user_id = ? AND t.is_deleted = 0 AND t.type IN ('expense', 'income') AND t.date >= ? AND t.date <= ?
         AND (? IS NULL OR t.type = ?)
         AND (? IS NULL OR t.category_id IN (SELECT value FROM json_each(?)))
-        AND (? IS NULL OR LOWER(t.merchant_name) LIKE '%' || LOWER(?) || '%')
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(?) m WHERE LOWER(t.merchant_name) LIKE '%' || LOWER(m.value) || '%'))
       ORDER BY t.date DESC, t.created_at DESC
       LIMIT ?
-    `).all(this.userId, p.start, p.end, type, type, catJson, catJson, args.merchant, args.merchant, limit) as any[];
+    `).all(this.userId, p.start, p.end, type, type, catJson, catJson, merchants, merchants, limit) as any[];
     return {
       tool: 'list_transactions',
       args,
@@ -319,6 +465,22 @@ export class QueryExecutor {
             .map(r => `${r.date} ${r.merchant ?? '—'} ${r.type === 'income' ? '+' : '-'}${this.money(r.amount)}`)
             .join('; ')}.`
         : `No matching transactions ${p.label}.`,
+      view: {
+        title: type === 'income' ? 'Money you received' : type === 'expense' ? 'Your payments' : 'Your transactions',
+        period: periodText({ ...args.period, ...p }),
+        note: !rows.length ? 'Nothing found.' : rows.length === limit ? `Showing the latest ${limit}` : plural(rows.length, 'transaction'),
+        currency: this.currency,
+        sections: rows.length
+          ? [{
+              rows: rows.map(r => ({
+                label: r.merchant ?? r.category ?? 'No name',
+                detail: [formatDateWords(r.date), r.category].filter(Boolean).join(' · '),
+                amount: r.type === 'income' ? r.amount : -r.amount,
+                signed: true,
+              })),
+            }]
+          : [],
+      },
       data: rows,
     };
   }
@@ -331,11 +493,24 @@ export class QueryExecutor {
     const tb = this.sumExpenses(b.start, b.end, ids, null).total;
     const delta = ta - tb;
     const what = args.category ? ` on ${args.category}` : '';
+    const name = (period: Period, dates: { start: string; end: string }) => periodName({ ...period, ...dates });
+    const row = (period: Period, dates: { start: string; end: string }, amount: number): AnswerRow => {
+      const label = name(period, dates);
+      const detail = period.preset === 'all_time' ? undefined : formatPeriod(dates.start, dates.end);
+      return { label, detail: detail === label ? undefined : detail, amount };
+    };
     return {
       tool: 'compare_spending',
       args,
       value: delta,
       answer: `You spent ${this.money(ta)}${what} ${a.label} vs ${this.money(tb)} ${b.label} (${delta >= 0 ? 'up' : 'down'} ${this.money(Math.abs(delta))}).`,
+      view: {
+        title: `${name(args.period_a, a)} compared with ${lowerFirst(name(args.period_b, b))}`,
+        amount: delta === 0 ? undefined : Math.abs(delta),
+        note: delta === 0 ? `You spent the same${what}.` : `${delta > 0 ? 'more' : 'less'} spent${what}`,
+        currency: this.currency,
+        sections: [{ rows: withBars([row(args.period_a, a, ta), row(args.period_b, b, tb)]) }],
+      },
       data: { a: { ...a, total: ta }, b: { ...b, total: tb }, delta },
     };
   }
@@ -353,6 +528,14 @@ export class QueryExecutor {
       args: { ...args, months },
       value: avg,
       answer: `Over the last ${months} complete month${months === 1 ? '' : 's'} (${formatDateDMY(start)} to ${formatDateDMY(end)}) you averaged ${this.money(avg)} per month${what}.`,
+      view: {
+        title: `You usually spend${what}`,
+        period: `Average of the last ${months === 1 ? 'full month' : `${months} full months`} (${formatPeriod(start, end)})`,
+        amount: avg,
+        note: 'a month',
+        currency: this.currency,
+        sections: [],
+      },
       data: { start, end, total, months, average: avg },
     };
   }

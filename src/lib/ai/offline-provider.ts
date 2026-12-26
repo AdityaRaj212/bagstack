@@ -309,12 +309,14 @@ export function heuristicRoute(question: string, tools: ToolChoiceRequest['tools
   const period = detectPeriod(q);
   const merchantMatch = question.match(/\b(?:at|on|from) ([A-Z][\w&.]+(?: [A-Z][\w&.]+)*)/);
   const merchant = merchantMatch && !/^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/.test(merchantMatch[1]) ? merchantMatch[1] : null;
+  const merchants = merchant ? [merchant] : null;
   const limitMatch = q.match(/\btop (\d+)|\blast (\d+) transactions/);
   const limit = limitMatch ? Number(limitMatch[1] ?? limitMatch[2]) : null;
 
   // Every tool is read-only; requests to change data are declined rather than mapped to a lookup
   if (/^\s*(?:please\s+)?(?:delete|remove|add|create|update|change|edit|transfer|move|pay|cancel)\b/m.test(q)) return null;
   if (/balance|how much (?:money )?do i have/.test(q)) return { name: 'account_balances', input: {} };
+  if (/\bsaved?\b/.test(q)) return { name: 'net_savings', input: { period } };
   if (/compare|vs\.?|versus|than/.test(q)) {
     return {
       name: 'compare_spending',
@@ -328,10 +330,10 @@ export function heuristicRoute(question: string, tools: ToolChoiceRequest['tools
   if (/merchant|where .* most|top (?:\d+ )?(?:places|shops|stores)/.test(q)) return { name: 'top_merchants', input: { period, limit } };
   if (/breakdown|by category|categories|what .* spend .* on\b/.test(q)) return { name: 'spending_by_category', input: { period, limit } };
   if (/show|list|recent|transactions/.test(q)) {
-    return { name: 'list_transactions', input: { period, category, merchant, direction: /income|credit/.test(q) ? 'credit' : null, limit } };
+    return { name: 'list_transactions', input: { period, category, merchants, direction: /income|credit/.test(q) ? 'credit' : null, limit } };
   }
   if (/earn|income|salary|receive|got paid/.test(q)) return { name: 'total_income', input: { period, category } };
-  if (/spen[dt]|cost|pay|paid|expense/.test(q)) return { name: 'total_spending', input: { period, category, merchant } };
+  if (/spen[dt]|cost|pay|paid|expense/.test(q)) return { name: 'total_spending', input: { period, category, merchants } };
   return null;
 }
 

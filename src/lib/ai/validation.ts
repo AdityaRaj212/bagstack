@@ -26,12 +26,14 @@ export type ReasonCode =
   | 'currency_mismatch'
   // Soft: user may approve as-is after looking at it
   | 'date_outside_period'
+  | 'date_out_of_order'
   | 'duplicate_in_batch'
   | 'duplicate_in_ledger'
   | 'no_balance_evidence';
 
 export const SOFT_REASONS: ReadonlySet<ReasonCode> = new Set<ReasonCode>([
   'date_outside_period',
+  'date_out_of_order',
   'duplicate_in_batch',
   'duplicate_in_ledger',
   'no_balance_evidence',
@@ -51,12 +53,14 @@ export const REASON_LABELS: Record<ReasonCode, string> = {
   statement_unreconciled: 'Statement does not reconcile (opening + transactions ≠ closing)',
   currency_mismatch: 'Document currency differs from the target account currency',
   date_outside_period: 'Date falls outside the statement period',
+  date_out_of_order: 'Date does not fit the order of the rows around it',
   duplicate_in_batch: 'Same date, amount and merchant appears earlier in this document',
   duplicate_in_ledger: 'A matching transaction already exists in this account',
-  no_balance_evidence: 'Document has no balances to verify this row against',
+  no_balance_evidence: 'Nothing printed to check this amount against',
 };
 
-export type ReconciliationStatus = 'balanced' | 'mismatch' | 'unverifiable' | 'not_provided';
+/** 'rounded': matches once the exact sum is rounded to whole units, as many banks and shops print it. As good as 'balanced'. */
+export type ReconciliationStatus = 'balanced' | 'rounded' | 'mismatch' | 'unverifiable' | 'not_provided';
 
 export interface ValidatedRow {
   index: number;
@@ -89,6 +93,8 @@ export interface ValidationContext {
    * convention happens to balance would let a fully flipped debit/credit column through.
    */
   balanceConvention?: 'asset' | 'owed';
+  /** Set when a model read the document. It can misread a date, which our own parser copies as it is. */
+  readByModel?: boolean;
   /** Raw document text, when the source was text. Enables grounding checks. */
   sourceText?: string | null;
   /** Indian statements print DD/MM/YYYY; used when matching dates against source text. */
@@ -177,7 +183,7 @@ function shiftYears(iso: string, years: number): string {
   return `${Number(y) + years}-${m}-${d}`;
 }
 
-const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 
 /** Renderings of an ISO date as it might be printed on a statement or receipt. */
 export function dateRenderings(iso: string, dayFirst = true): string[] {
@@ -185,8 +191,9 @@ export function dateRenderings(iso: string, dayFirst = true): string[] {
   const yy = y.slice(2);
   const dn = String(Number(d));
   const mn = String(Number(m));
-  const mon = MONTHS[Number(m) - 1];
-  const out = [iso, `${y}/${m}/${d}`, `${d} ${mon} ${y}`, `${d}-${mon}-${y}`, `${d} ${mon} ${yy}`, `${d}-${mon}-${yy}`, `${dn} ${mon} ${y}`, `${mon} ${d}, ${y}`, `${mon} ${dn}, ${y}`];
+  const month = MONTH_NAMES[Number(m) - 1];
+  const mon = month.slice(0, 3);
+  const out = [iso, `${d} ${month} ${y}`, `${dn} ${month} ${y}`, `${month} ${d}, ${y}`, `${month} ${dn}, ${y}`, `${y}/${m}/${d}`, `${d} ${mon} ${y}`, `${d}-${mon}-${y}`, `${d} ${mon} ${yy}`, `${d}-${mon}-${yy}`, `${dn} ${mon} ${y}`, `${mon} ${d}, ${y}`, `${mon} ${dn}, ${y}`];
   for (const sep of ['/', '-', '.']) {
     if (dayFirst) {
       out.push(`${d}${sep}${m}${sep}${y}`, `${d}${sep}${m}${sep}${yy}`, `${dn}${sep}${mn}${sep}${y}`);
@@ -220,6 +227,38 @@ function normalizeMerchant(s: string): string {
 
 function signed(row: ValidatedRow): number {
   return row.direction === 'credit' ? (row.amount as number) : -(row.amount as number);
+}
+
+/**
+ * Statements list their rows by date, oldest or newest first. Where that order breaks, either of the two rows
+ * can be the misread one, so both are returned.
+ */
+function outOfOrder(rows: ValidatedRow[]): Set<number> {
+  const dated = rows.flatMap((row, i) => (row.date === null ? [] : [{ i, date: row.date }]));
+  const breaks = (newestFirst: boolean) => dated.slice(1).flatMap((row, n) => (row.date !== dated[n].date && row.date > dated[n].date === newestFirst ? [dated[n].i, row.i] : []));
+  const [oldest, newest] = [breaks(false), breaks(true)];
+  return new Set(newest.length < oldest.length ? newest : oldest);
+}
+
+/** A printed total is right when it is the exact sum, or that sum rounded to the nearest whole unit. `diff` is printed minus exact. */
+function compareTotal(printed: number, diff: number, currency: string): 'balanced' | 'rounded' | 'mismatch' {
+  if (diff === 0) return 'balanced';
+  const unit = 10 ** getCurrencyDecimals(currency);
+  return printed % unit === 0 && Math.abs(diff) * 2 <= unit ? 'rounded' : 'mismatch';
+}
+
+/**
+ * Whether a statement that doesn't reconcile would do so for the other kind of account, a card instead of a
+ * bank account or the reverse. Only a hint for the user, who then says which account it is: applied by itself,
+ * it would let a statement through whose debit and credit columns were swapped.
+ */
+export function fitsOtherAccountType(
+  { opening, closing, diff, currency }: { opening: number | null; closing: number | null; diff: number | null; currency: string }
+): boolean {
+  if (opening === null || closing === null || !diff) return false;
+  // diff = closing - (opening + change), and the other convention turns the change around
+  const change = closing - opening - diff;
+  return compareTotal(closing, closing - opening + change, currency) !== 'mismatch';
 }
 
 /** How a row moves the printed balance (see ValidationContext.balanceConvention). */
@@ -327,14 +366,14 @@ export function validateExtraction(input: unknown, ctx: ValidationContext): Vali
     else {
       const change = rows.reduce((acc, r) => acc + balanceDelta(r, convention), 0);
       diff = closing.value - (opening.value + change);
-      status = diff === 0 ? 'balanced' : 'mismatch';
+      status = compareTotal(closing.value, diff, currency);
     }
   } else if (stated.value !== null) {
     if (net === null) status = 'unverifiable';
     else {
       // Receipts: stated total equals money out minus refunds
       diff = stated.value - -net;
-      status = diff === 0 ? 'balanced' : 'mismatch';
+      status = diff === 0 ? 'balanced' : 'mismatch'; // what was paid is the printed total itself, rounding included
     }
   }
   if (opening.bad || closing.bad || stated.bad) status = 'unverifiable';
@@ -345,6 +384,8 @@ export function validateExtraction(input: unknown, ctx: ValidationContext): Vali
     if (status === 'mismatch' || status === 'unverifiable') row.reasons.push('statement_unreconciled');
     else if (status === 'not_provided' && chain[i] !== true) row.reasons.push('no_balance_evidence');
   });
+
+  if (ctx.readByModel) for (const i of outOfOrder(rows)) rows[i].reasons.push('date_out_of_order');
 
   // --- Duplicates ---
   const seen = new Set<string>();

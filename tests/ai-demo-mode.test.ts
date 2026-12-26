@@ -46,22 +46,23 @@ describe('AI in the demo sandbox', () => {
   });
 
   it('is always offline, while signed-in profiles use the configured provider', () => {
-    expect(resolveProviderName(DEFAULT_USER_ID)).toBe('offline');
-    expect(createProvider(db, DEFAULT_USER_ID).name).toBe('offline');
-    expect(resolveProviderName(member)).toBe('gemini');
-    expect(createProvider(db, member).name).toBe('gemini');
+    expect(resolveProviderName('imports', DEFAULT_USER_ID)).toBe('offline');
+    expect(createProvider(db, DEFAULT_USER_ID, 'imports').name).toBe('offline');
+    expect(resolveProviderName('imports', member)).toBe('gemini');
+    expect(createProvider(db, member, 'imports').name).toBe('gemini');
   });
 
   it('keeps working when the paid budget is used up', () => {
     db.prepare(`INSERT INTO ai_usage_log (id, user_id, provider, model, task, cost_micro_usd, status) VALUES ('l1', ?, 'gemini', 'm', 'query', 99000000, 'ok')`).run(member);
-    expect(checkDailyBudget(db, member)).toMatch(/limit/);
-    expect(checkDailyBudget(db, DEFAULT_USER_ID)).toBeNull();
+    expect(checkDailyBudget(db, member, 'imports')).toMatch(/limit/);
+    expect(checkDailyBudget(db, DEFAULT_USER_ID, 'imports')).toBeNull();
   });
 
   it('reports offline and answers questions without a model call', async () => {
-    await expect((await askRoute.GET(demoRequest('/api/ai/ask'))).json()).resolves.toMatchObject({ provider: 'offline', supportsBinaryInput: false });
+    await expect((await askRoute.GET(demoRequest('/api/ai/ask'))).json()).resolves.toMatchObject({ questions: { provider: 'offline' }, imports: { provider: 'offline', supportsBinaryInput: false } });
     const res = await askRoute.POST(demoRequest('/api/ai/ask', { question: "What's my total balance right now?" }));
     expect(res.status).toBe(200);
+    expect(Object.keys(await res.json()).sort()).toEqual(['answer', 'ok', 'view']); // not which query ran
     expect(fetch).not.toHaveBeenCalled();
   });
 

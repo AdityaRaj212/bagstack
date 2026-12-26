@@ -1,6 +1,7 @@
 {
   "summary": {
     "provider": "offline",
+    "model": "offline",
     "faults": false,
     "samples": 33,
     "expectedRows": 274,
@@ -38,7 +39,10 @@
       "input": 0,
       "output": 0,
       "costMicroUsd": 0,
+      "listPriceMicroUsd": 0,
       "calls": 86,
+      "liveCalls": 0,
+      "cacheHits": 0,
       "avgLatencyMs": 0
     }
   },
@@ -889,10 +893,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 399095,
-      "gotValue": 399095,
+      "expectedValue": 1645851,
+      "gotValue": 1645851,
       "resultCorrect": true,
-      "answer": "You spent ₹3,990.95 on Food & Dining last month (3 transactions)."
+      "answer": "You spent ₹16,458.51 on Food & Dining last month (18 transactions)."
     },
     {
       "id": "q02",
@@ -900,10 +904,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 3963073,
-      "gotValue": 3963073,
+      "expectedValue": 9041231,
+      "gotValue": 9041231,
       "resultCorrect": true,
-      "answer": "You spent ₹39,630.73 this month (9 transactions)."
+      "answer": "You spent ₹90,412.31 this month (42 transactions)."
     },
     {
       "id": "q03",
@@ -911,10 +915,10 @@
       "expectedTool": "total_income",
       "gotTool": "total_income",
       "toolCorrect": true,
-      "expectedValue": 12000000,
-      "gotValue": 12000000,
+      "expectedValue": 12124091,
+      "gotValue": 12124091,
       "resultCorrect": true,
-      "answer": "You received ₹1,20,000 last month (1 transaction)."
+      "answer": "You received ₹1,21,240.91 last month (2 transactions)."
     },
     {
       "id": "q04",
@@ -922,10 +926,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 268307,
-      "gotValue": 268307,
+      "expectedValue": 716850,
+      "gotValue": 716850,
       "resultCorrect": true,
-      "answer": "You spent ₹2,683.07 on Cab & Auto at Uber this year (4 transactions)."
+      "answer": "You spent ₹7,168.50 on Cab & Auto at Uber this year (15 transactions)."
     },
     {
       "id": "q05",
@@ -933,10 +937,10 @@
       "expectedTool": "spending_by_category",
       "gotTool": "spending_by_category",
       "toolCorrect": true,
-      "expectedValue": 3200000,
-      "gotValue": 3200000,
+      "expectedValue": 3530457,
+      "gotValue": 3530457,
       "resultCorrect": true,
-      "answer": "Spending by category from 01-04-2026 to 30-04-2026: Housing & Utilities ₹32,000, Shopping & Electronics ₹22,203.13, Food & Dining ₹11,952.01, Entertainment & Leisure ₹2,139.14, Transportation ₹597.52."
+      "answer": "Spending by category from 01-04-2026 to 30-04-2026: Housing & Utilities ₹35,304.57, Shopping & Electronics ₹18,550, Food & Dining ₹18,007.95, Transportation ₹7,728.12, Health & Wellness ₹5,102.08, Entertainment & Leisure ₹3,731.26."
     },
     {
       "id": "q06",
@@ -944,10 +948,10 @@
       "expectedTool": "top_merchants",
       "gotTool": "top_merchants",
       "toolCorrect": true,
-      "expectedValue": 3200000,
-      "gotValue": 3200000,
+      "expectedValue": 3236447,
+      "gotValue": 3236447,
       "resultCorrect": true,
-      "answer": "Top merchants last month: Landlord Rent ₹32,000, Croma ₹11,393.01, HPCL Petrol ₹7,721.40."
+      "answer": "Top merchants last month: Landlord Rent ₹32,364.47, Croma ₹9,083.53, BigBasket ₹5,656.80."
     },
     {
       "id": "q07",
@@ -955,10 +959,10 @@
       "expectedTool": "account_balances",
       "gotTool": "account_balances",
       "toolCorrect": true,
-      "expectedValue": 57106193,
-      "gotValue": 57106193,
+      "expectedValue": 79094033,
+      "gotValue": 79094033,
       "resultCorrect": true,
-      "answer": "Cash Wallet: -₹8,883.82, HDFC Savings: ₹5,79,945.75. Net total ₹5,71,061.93."
+      "answer": "Cash Wallet: -₹97,335.48, HDFC Savings: ₹8,88,275.81. Net total ₹7,90,940.33."
     },
     {
       "id": "q08",
@@ -966,10 +970,10 @@
       "expectedTool": "compare_spending",
       "gotTool": "compare_spending",
       "toolCorrect": true,
-      "expectedValue": -2183401,
-      "gotValue": -2183401,
+      "expectedValue": 246604,
+      "gotValue": 246604,
       "resultCorrect": true,
-      "answer": "You spent ₹39,630.73 this month vs ₹61,464.74 last month (down ₹21,834.01)."
+      "answer": "You spent ₹90,412.31 this month vs ₹87,946.27 last month (up ₹2,466.04)."
     },
     {
       "id": "q09",
@@ -977,10 +981,10 @@
       "expectedTool": "average_monthly_spending",
       "gotTool": "average_monthly_spending",
       "toolCorrect": true,
-      "expectedValue": 6175814,
-      "gotValue": 6175814,
+      "expectedValue": 8862207,
+      "gotValue": 8862207,
       "resultCorrect": true,
-      "answer": "Over the last 3 complete months (01-03-2026 to 31-05-2026) you averaged ₹61,758.14 per month."
+      "answer": "Over the last 3 complete months (01-03-2026 to 31-05-2026) you averaged ₹88,622.07 per month."
     },
     {
       "id": "q10",
@@ -988,10 +992,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 261405,
-      "gotValue": 261405,
+      "expectedValue": 803647,
+      "gotValue": 803647,
       "resultCorrect": true,
-      "answer": "You spent ₹2,614.05 on Groceries from 01-03-2026 to 31-03-2026 (1 transaction)."
+      "answer": "You spent ₹8,036.47 on Groceries from 01-03-2026 to 31-03-2026 (4 transactions)."
     },
     {
       "id": "q11",
@@ -1002,7 +1006,7 @@
       "expectedValue": 5,
       "gotValue": 5,
       "resultCorrect": true,
-      "answer": "5 transactions in total: 2026-06-14 Airtel -₹999; 2026-06-13 Netflix -₹649; 2026-06-11 BigBasket -₹1,064.07; 2026-06-10 Airtel -₹999; 2026-06-09 Namma Metro -₹555.22."
+      "answer": "5 transactions in total: 2026-06-14 Swiggy -₹678.45; 2026-06-13 Namma Metro -₹149.57; 2026-06-12 Amazon Refund +₹1,429.31; 2026-06-11 Third Wave Coffee -₹294.10; 2026-06-10 Namma Metro -₹288.44."
     },
     {
       "id": "q12",
@@ -1010,10 +1014,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 827662,
-      "gotValue": 827662,
+      "expectedValue": 675462,
+      "gotValue": 675462,
       "resultCorrect": true,
-      "answer": "You spent ₹8,276.62 on Transportation in the last 30 days (4 transactions)."
+      "answer": "You spent ₹6,754.62 on Transportation in the last 30 days (11 transactions)."
     },
     {
       "id": "q13",
@@ -1021,10 +1025,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 171191,
-      "gotValue": 171191,
+      "expectedValue": 413493,
+      "gotValue": 413493,
       "resultCorrect": true,
-      "answer": "You spent ₹1,711.91 on Entertainment & Leisure last month (2 transactions)."
+      "answer": "You spent ₹4,134.93 on Entertainment & Leisure last month (5 transactions)."
     },
     {
       "id": "q14",
@@ -1032,10 +1036,10 @@
       "expectedTool": "total_income",
       "gotTool": "total_income",
       "toolCorrect": true,
-      "expectedValue": 60000000,
-      "gotValue": 60000000,
+      "expectedValue": 73383549,
+      "gotValue": 73383549,
       "resultCorrect": true,
-      "answer": "You received ₹6,00,000 on Salary & Professional this year (5 transactions)."
+      "answer": "You received ₹7,33,835.49 on Salary & Professional this year (6 transactions)."
     },
     {
       "id": "q15",
@@ -1043,10 +1047,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 0,
-      "gotValue": 0,
+      "expectedValue": 153623,
+      "gotValue": 153623,
       "resultCorrect": true,
-      "answer": "You spent ₹0 at Swiggy from 01-05-2026 to 31-05-2026 (0 transactions)."
+      "answer": "You spent ₹1,536.23 at Swiggy from 01-05-2026 to 31-05-2026 (4 transactions)."
     },
     {
       "id": "q16",
@@ -1054,10 +1058,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 946467,
-      "gotValue": 946467,
+      "expectedValue": 1743299,
+      "gotValue": 1743299,
       "resultCorrect": true,
-      "answer": "You spent ₹9,464.67 on Health & Wellness in the last 90 days (7 transactions)."
+      "answer": "You spent ₹17,432.99 on Health & Wellness in the last 90 days (19 transactions)."
     },
     {
       "id": "q17",
@@ -1065,10 +1069,10 @@
       "expectedTool": "average_monthly_spending",
       "gotTool": "average_monthly_spending",
       "toolCorrect": true,
-      "expectedValue": 488537,
-      "gotValue": 488537,
+      "expectedValue": 1703599,
+      "gotValue": 1703599,
       "resultCorrect": true,
-      "answer": "Over the last 6 complete months (01-12-2025 to 31-05-2026) you averaged ₹4,885.37 per month on Food & Dining."
+      "answer": "Over the last 6 complete months (01-12-2025 to 31-05-2026) you averaged ₹17,035.99 per month on Food & Dining."
     },
     {
       "id": "q18",
@@ -1076,10 +1080,10 @@
       "expectedTool": "total_spending",
       "gotTool": "total_spending",
       "toolCorrect": true,
-      "expectedValue": 16000000,
-      "gotValue": 16000000,
+      "expectedValue": 19410414,
+      "gotValue": 19410414,
       "resultCorrect": true,
-      "answer": "You spent ₹1,60,000 on Rent this year (5 transactions)."
+      "answer": "You spent ₹1,94,104.14 on Rent this year (6 transactions)."
     },
     {
       "id": "q19",

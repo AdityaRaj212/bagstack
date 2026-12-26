@@ -92,6 +92,8 @@ export function sqliteUsageLogger(db: DatabaseSync): UsageLogger {
 
 export interface ResilienceOptions {
   timeoutMs?: number;
+  /** Longest a call may take with all its retries, per task. Without it, only each attempt is limited. */
+  totalMs?: Partial<Record<AiTask, number>>;
   maxRetries?: number;
   baseBackoffMs?: number;
   userId?: string | null;
@@ -138,52 +140,59 @@ export class ResilientProvider implements LlmProvider {
 
   private async run<R>(task: AiTask, call: (signal: AbortSignal) => Promise<ProviderResult<R>>): Promise<ProviderResult<R>> {
     const started = Date.now();
+    const deadline = started + (this.opts.totalMs?.[task] ?? Infinity);
     let attempts = 0;
     let lastError: unknown;
     const total: Usage = { inputTokens: 0, outputTokens: 0 };
+    let failedCost = 0; // reported by the vendor for attempts that were billed but unusable
 
     while (attempts <= this.maxRetries) {
       attempts++;
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      const allowed = Math.min(this.timeoutMs, deadline - Date.now());
+      const timer = setTimeout(() => controller.abort(), allowed);
       try {
         const result = await Promise.race([
           call(controller.signal),
           new Promise<never>((_, reject) => {
             controller.signal.addEventListener('abort', () =>
-              reject(new ProviderError(`Timed out after ${this.timeoutMs}ms`, true))
+              reject(new ProviderError(`Timed out after ${allowed}ms`, true))
             );
           }),
         ]);
         total.inputTokens += result.usage.inputTokens;
         total.outputTokens += result.usage.outputTokens;
-        this.log(task, result.model, total, started, attempts, 'ok');
+        const cost = failedCost + (result.costMicroUsd ?? costMicroUsd(result.model, total));
+        this.log(task, result.model, total, cost, started, attempts, 'ok');
         return result;
       } catch (err) {
         lastError = err;
+        if (err instanceof ProviderError) failedCost += err.costMicroUsd ?? 0;
         const retryable = err instanceof ProviderError ? err.retryable : false;
         if (!retryable || attempts > this.maxRetries) break;
         const backoff = this.baseBackoffMs * 2 ** (attempts - 1) + Math.floor(Math.random() * this.baseBackoffMs);
         const suggested = err instanceof ProviderError && err.retryAfterMs ? Math.min(err.retryAfterMs, this.opts.maxRetryAfterMs ?? 60_000) : 0;
-        await this.sleep(Math.max(backoff, suggested));
+        const wait = Math.max(backoff, suggested);
+        if (Date.now() + wait >= deadline) break;
+        await this.sleep(wait);
       } finally {
         clearTimeout(timer);
       }
     }
 
     const message = lastError instanceof Error ? lastError.message : String(lastError);
-    this.log(task, this.model, total, started, attempts, 'error', message);
+    this.log(task, this.model, total, failedCost, started, attempts, 'error', message);
     throw lastError instanceof ProviderError ? lastError : new ProviderError(message, false);
   }
 
-  private log(task: AiTask, model: string, usage: Usage, started: number, attempts: number, status: 'ok' | 'error', error?: string) {
+  private log(task: AiTask, model: string, usage: Usage, cost: number, started: number, attempts: number, status: 'ok' | 'error', error?: string) {
     this.opts.logger?.({
       userId: this.opts.userId ?? null,
       provider: this.name,
       model,
       task,
       usage,
-      costMicroUsd: this.opts.freeTier ? 0 : costMicroUsd(model, usage),
+      costMicroUsd: this.opts.freeTier ? 0 : cost,
       latencyMs: Date.now() - started,
       attempts,
       status,

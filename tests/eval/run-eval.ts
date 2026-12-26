@@ -25,14 +25,14 @@ import { initSchema, seedDefaultCategories } from '../../src/lib/db';
 import { FinanceService } from '../../src/lib/finance-service';
 import { AiImportService } from '../../src/lib/ai/import-service';
 import { askQuestion } from '../../src/lib/ai/query-service';
-import { buildBaseProvider, type ProviderName } from '../../src/lib/ai';
+import { buildBaseProvider, resolveModel, type AiUse, type ProviderName } from '../../src/lib/ai';
 import { ResilientProvider, costMicroUsd, type UsageLogEntry } from '../../src/lib/ai/resilient-provider';
 import type { LlmProvider, ProviderResult, StructuredRequest, ToolCall, ToolChoiceRequest } from '../../src/lib/ai/provider';
 import type { Extraction } from '../../src/lib/ai/schemas';
 import { EVAL_TODAY, OPENING, type LedgerTxn, type NlQuestion, type Sample } from './generate-fixtures';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const USER = 'eval_user';
+export const USER = 'eval_user';
 
 // --- fault injection ---------------------------------------------------------------
 
@@ -190,8 +190,10 @@ class RecordingProvider implements LlmProvider {
 
 const isFreeTier = (opts: ProviderOptions) => opts.name === 'gemini' && process.env.GEMINI_PAID_TIER !== 'true';
 
-function buildProvider(opts: ProviderOptions): LlmProvider {
-  const base = buildBaseProvider(opts.name as ProviderName);
+const modelFor = (use: AiUse, name: string) => buildBaseProvider(name as ProviderName, resolveModel(use, name as ProviderName));
+
+function buildProvider(use: AiUse, opts: ProviderOptions): LlmProvider {
+  const base = modelFor(use, opts.name);
   return opts.name === 'offline' ? base : new RecordingProvider(base, opts);
 }
 
@@ -225,7 +227,7 @@ async function evalSample(sample: Sample, providerOpts: ProviderOptions, faults:
     finance.createTransaction({ userId: USER, accountId: account.id, type: s.direction === 'credit' ? 'income' : 'expense', amount: s.amount, date: s.date, merchantName: s.merchant, notes: 'seed' });
   }
 
-  const base = buildProvider(providerOpts);
+  const base = buildProvider('imports', providerOpts);
   const injector = faults ? new FaultInjectingProvider(base, hash(sample.id)) : null;
   const provider = new ResilientProvider(injector ?? base, { logger: e => usage.push(e), timeoutMs: 60_000, maxRetries: 3, maxRetryAfterMs: 90_000, freeTier: isFreeTier(providerOpts) });
   const service = new AiImportService(provider, db, () => new Date(`${EVAL_TODAY}T12:00:00`));
@@ -299,9 +301,9 @@ async function evalSample(sample: Sample, providerOpts: ProviderOptions, faults:
 
 interface QuestionResult { id: string; question: string; expectedTool: string | null; gotTool: string | null; toolCorrect: boolean; expectedValue: number | null; gotValue: number | null; resultCorrect: boolean; answer: string }
 
-async function evalQuestions(providerOpts: ProviderOptions, usage: UsageLogEntry[], only?: string[]): Promise<QuestionResult[]> {
+/** In-memory database holding the ledger that the questions are asked about. */
+export function buildQuestionDb(): DatabaseSync {
   const { transactions } = JSON.parse(fs.readFileSync(path.join(here, 'nl', 'ledger.json'), 'utf8')) as { transactions: LedgerTxn[] };
-  const questions = (JSON.parse(fs.readFileSync(path.join(here, 'nl', 'questions.json'), 'utf8')) as NlQuestion[]).filter(q => !only || only.includes(q.id));
   const db = freshDb();
   const finance = new FinanceService(db);
   const savings = finance.createAccount({ userId: USER, name: 'HDFC Savings', type: 'savings', openingBalance: OPENING.savings })!;
@@ -312,10 +314,17 @@ async function evalQuestions(providerOpts: ProviderOptions, usage: UsageLogEntry
   finance.createTransaction({ userId: 'other_profile', accountId: other.id, type: 'expense', amount: 5000000, date: '2026-05-10', merchantName: 'Swiggy', categoryId: 'cat-food-delivery' });
 
   for (const t of transactions) {
-    finance.createTransaction({ userId: USER, accountId: t.account === 'savings' ? savings.id : wallet.id, type: t.type, amount: t.amount, date: t.date, merchantName: t.merchant, categoryId: t.categoryId });
+    const [from, to] = t.account === 'savings' ? [savings.id, wallet.id] : [wallet.id, savings.id];
+    if (t.type === 'transfer') finance.createTransaction({ userId: USER, accountId: from, destinationAccountId: to, type: 'transfer', amount: t.amount, date: t.date });
+    else finance.createTransaction({ userId: USER, accountId: from, type: t.type, amount: t.amount, date: t.date, merchantName: t.merchant, categoryId: t.categoryId });
   }
+  return db;
+}
 
-  const provider = new ResilientProvider(buildProvider(providerOpts), { logger: e => usage.push(e), timeoutMs: 60_000, maxRetries: 3, maxRetryAfterMs: 90_000, freeTier: isFreeTier(providerOpts) });
+async function evalQuestions(providerOpts: ProviderOptions, usage: UsageLogEntry[], only?: string[]): Promise<QuestionResult[]> {
+  const questions = (JSON.parse(fs.readFileSync(path.join(here, 'nl', 'questions.json'), 'utf8')) as NlQuestion[]).filter(q => !only || only.includes(q.id));
+  const db = buildQuestionDb();
+  const provider = new ResilientProvider(buildProvider('questions', providerOpts), { logger: e => usage.push(e), timeoutMs: 60_000, maxRetries: 3, maxRetryAfterMs: 90_000, freeTier: isFreeTier(providerOpts) });
   const out: QuestionResult[] = [];
   for (const q of questions) {
     let res;
@@ -335,7 +344,7 @@ async function evalQuestions(providerOpts: ProviderOptions, usage: UsageLogEntry
 
 // --- reporting ----------------------------------------------------------------------------
 
-function table(headers: string[], rows: string[][]): string {
+export function table(headers: string[], rows: string[][]): string {
   const widths = headers.map((h, i) => Math.max(h.length, ...rows.map(r => r[i].length)));
   const line = (cells: string[]) => `| ${cells.map((c, i) => c.padEnd(widths[i])).join(' | ')} |`;
   return [line(headers), `|${widths.map(w => '-'.repeat(w + 2)).join('|')}|`, ...rows.map(line)].join('\n');
@@ -381,7 +390,7 @@ export async function runEval(opts: { provider: string; faults: boolean; skipNl?
     if (opts.provider !== 'offline') process.stderr.write(`  ${s.id}: ${results[results.length - 1].error ?? 'ok'}\n`);
   }
   const questions = opts.skipNl ? [] : await evalQuestions(providerOpts, usage, opts.questionIds);
-  const model = buildBaseProvider(opts.provider as ProviderName).model;
+  const model = modelFor('imports', opts.provider).model;
 
   const sum = (f: (r: SampleResult) => number) => results.reduce((a, r) => a + f(r), 0);
   const expectedRows = sum(r => r.expectedRows);
@@ -469,6 +478,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const faults = args.includes('--faults');
   const cache = !args.includes('--no-cache');
   const rpm = args.includes('--rpm') ? Number(args[args.indexOf('--rpm') + 1]) : undefined;
+  if (provider === 'openrouter') {
+    console.error('OpenRouter is prepaid and this runner has no spend cap. Use `npm run eval:models` instead.');
+    process.exit(2);
+  }
   const keyVar = { gemini: 'GEMINI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' }[provider];
   const hasRecordings = fs.existsSync(path.join(here, 'cache')) && cache;
   if (keyVar && !process.env[keyVar] && !hasRecordings) {

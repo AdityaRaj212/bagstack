@@ -241,7 +241,8 @@ export function initSchema(db: DatabaseSync) {
     const hasTxLoanId = (db as any).prepare("SELECT 1 FROM pragma_table_info('transactions') WHERE name = 'loan_id'").get();
     const hasLoanPayments = (db as any).prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='loan_payments'").get();
     const hasAiTables = (db as any).prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_usage_log'").get();
-    if (hasGoalNotes && hasLoanType && hasLoanNotes && hasTxLoanId && hasLoanPayments && hasAiTables) {
+    const hasNarration = (db as any).prepare("SELECT 1 FROM pragma_table_info('ai_import_rows') WHERE name = 'narration'").get();
+    if (hasGoalNotes && hasLoanType && hasLoanNotes && hasTxLoanId && hasLoanPayments && hasAiTables && hasNarration) {
       isFullyMigrated = true;
     }
   } catch {
@@ -545,7 +546,7 @@ export function initSchema(db: DatabaseSync) {
       user_id TEXT NOT NULL,
       account_id TEXT NOT NULL,
       source_kind TEXT NOT NULL, -- 'statement' | 'receipt'
-      source_format TEXT NOT NULL, -- 'text' | 'pdf' | 'image'
+      source_format TEXT NOT NULL, -- 'text' | 'pdf' | 'image' | 'scan'
       file_name TEXT,
       provider TEXT NOT NULL,
       model TEXT NOT NULL,
@@ -553,7 +554,7 @@ export function initSchema(db: DatabaseSync) {
       opening_balance INTEGER, -- minor units, NULL when the document has none
       closing_balance INTEGER,
       stated_total INTEGER,
-      reconciliation_status TEXT NOT NULL, -- 'balanced' | 'mismatch' | 'unverifiable' | 'not_provided'
+      reconciliation_status TEXT NOT NULL, -- 'balanced' | 'rounded' | 'mismatch' | 'unverifiable' | 'not_provided'
       reconciliation_diff INTEGER,
       period_start TEXT,
       period_end TEXT,
@@ -573,6 +574,7 @@ export function initSchema(db: DatabaseSync) {
       amount INTEGER, -- minor units, NULL when unparseable
       direction TEXT,
       merchant TEXT,
+      narration TEXT, -- the bank's own text for this row, when the reader kept it
       balance_after INTEGER,
       category_id TEXT,
       category_source TEXT, -- 'rule' | 'llm' | 'user'
@@ -648,6 +650,7 @@ export function initSchema(db: DatabaseSync) {
     `ALTER TABLE loans ADD COLUMN emi_day INTEGER DEFAULT 5`,
     `ALTER TABLE loans ADD COLUMN type TEXT DEFAULT 'loan'`,
     `ALTER TABLE loans ADD COLUMN notes TEXT`,
+    `ALTER TABLE ai_import_rows ADD COLUMN narration TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_loan_payments_loan ON loan_payments(loan_id)`,
     `CREATE INDEX IF NOT EXISTS idx_loan_payments_user ON loan_payments(user_id)`,
     `CREATE INDEX IF NOT EXISTS idx_loan_payments_tx ON loan_payments(transaction_id)`,
