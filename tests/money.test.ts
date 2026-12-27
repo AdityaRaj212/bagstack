@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toMinorUnits, fromMinorUnits, formatMoney, sumMoney } from '../src/lib/money';
+import { toMinorUnits, fromMinorUnits, formatMoney, formatWhole, sumMoney } from '../src/lib/money';
 
 describe('Financial precision and format calculations', () => {
   it('accurately converts INR rupees to paise without floating-point drift', () => {
@@ -32,5 +32,12 @@ describe('Financial precision and format calculations', () => {
     expect(toMinorUnits('-850.50', 'INR')).toBe(-85050);
     const formattedNegative = formatMoney(-85000, 'INR');
     expect(formattedNegative).toContain('-₹');
+  });
+
+  it('rounds to whole units for overview figures, without a negative zero', () => {
+    expect(formatWhole(12345678)).toBe('₹1,23,457');
+    expect(formatWhole(-85000)).toBe('−₹850');
+    expect(formatWhole(-30)).toBe('₹0');
+    expect(formatWhole(NaN)).toBe('₹0');
   });
 });

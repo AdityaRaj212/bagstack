@@ -143,6 +143,16 @@ export function formatMoney(
 }
 
 /**
+ * An amount rounded to whole units for summaries and running text: ₹1,24,500, −₹320.
+ */
+export function formatWhole(minorUnits: number, currency = 'INR', options: MoneyFormatOptions = {}): string {
+  const unit = Math.pow(10, getCurrencyDecimals(currency));
+  // `|| 0` turns NaN, and the -0 left by rounding a few paise, into a plain zero
+  const rounded = Math.round(minorUnits / unit) * unit || 0;
+  return formatMoney(rounded, currency, options).replace('-', '−');
+}
+
+/**
  * A rounded rupee amount for tight spaces such as chart labels: +₹68k, -₹1.2L, ₹3.4Cr.
  */
 export function formatShortRupees(minorUnits: number): string {

@@ -1,34 +1,20 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { ChevronDown, ChevronUp, Plus } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { MoneyDisplay } from '@/components/MoneyDisplay';
-import { formatDateDMY } from '@/lib/date';
-import {
-  Plus,
-  CreditCard,
-  Calendar,
-  Percent,
-  ChevronDown,
-  ChevronUp,
-  X,
-  ShoppingBag,
-  Building2,
-  CheckCircle2,
-  ArrowRight,
-  Wallet,
-  Sparkles,
-  Info,
-} from 'lucide-react';
 import { ModernDatePicker } from '@/components/ModernDatePicker';
-import { LoadingScreen } from '@/components/LoadingScreen';
-import { formatIndianNumberString, parseIndianNumber } from '@/lib/amount-evaluator';
+import { EmptyState, Field, Figure, Figures, LoadFailed, Meter, Modal, MoneyInput, PageHeader, PageSkeleton, Panel, Segmented } from '@/components/ui';
+import { formatDateWords, toDateKey } from '@/lib/date';
+import { formatMoney, formatWhole } from '@/lib/money';
+import { parseIndianNumber } from '@/lib/amount-evaluator';
 
 export default function LoansPage() {
   const { showToast, refreshKey, triggerRefresh, startAsyncOp, stopAsyncOp } = useApp();
   const [loans, setLoans] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [expandedLoanId, setExpandedLoanId] = useState<string | null>(null);
   const [tabFilter, setTabFilter] = useState<'all' | 'emi' | 'loan'>('all');
 
@@ -39,23 +25,27 @@ export default function LoansPage() {
   const [principalStr, setPrincipalStr] = useState('');
   const [interestRateStr, setInterestRateStr] = useState('0');
   const [tenureMonthsStr, setTenureMonthsStr] = useState('6');
-  const [startDate, setStartDate] = useState(new Date().toISOString().substring(0, 10));
+  const [startDate, setStartDate] = useState(toDateKey(new Date()));
   const [accountId, setAccountId] = useState('');
   const [notes, setNotes] = useState('');
 
   // Pay EMI Modal state
   const [payModalLoan, setPayModalLoan] = useState<any | null>(null);
   const [payAccountId, setPayAccountId] = useState('');
-  const [payDate, setPayDate] = useState(new Date().toISOString().substring(0, 10));
+  const [payDate, setPayDate] = useState(toDateKey(new Date()));
   const [payLoading, setPayLoading] = useState(false);
 
   useEffect(() => {
-    setLoading(true);
     fetch('/api/loans')
-      .then(r => r.json())
-      .then(d => {
+      .then(async r => {
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
         setLoans(d.loans || []);
-        setLoading(false);
+        setStatus('ready');
+      })
+      .catch(err => {
+        console.error(err);
+        setStatus(current => (current === 'ready' ? current : 'failed'));
       });
 
     fetch('/api/accounts')
@@ -75,7 +65,7 @@ export default function LoansPage() {
     setName('');
     setPrincipalStr('');
     setNotes('');
-    setStartDate(new Date().toISOString().substring(0, 10));
+    setStartDate(toDateKey(new Date()));
     if (mode === 'emi') {
       setInterestRateStr('0');
       setTenureMonthsStr('6');
@@ -117,7 +107,7 @@ export default function LoansPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to create entry');
 
-      showToast(recordType === 'emi' ? 'EMI plan saved!' : 'Bank loan registered!');
+      showToast(recordType === 'emi' ? 'EMI added' : 'Loan added');
       setIsOpen(false);
       setName('');
       setPrincipalStr('');
@@ -150,8 +140,7 @@ export default function LoansPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to record payment');
 
-      const emiFormatted = Math.round(payModalLoan.emi_amount / 100).toLocaleString('en-IN');
-      showToast(`Repayment transfer of ₹${emiFormatted} recorded! Cash & debt updated.`);
+      showToast(`Payment of ${formatWhole(payModalLoan.emi_amount)} recorded`);
       setPayModalLoan(null);
       triggerRefresh();
     } catch (err: any) {
@@ -171,730 +160,234 @@ export default function LoansPage() {
     return true;
   });
 
+  if (status === 'loading') return <PageSkeleton label="Loading loans and EMIs" />;
+  if (status === 'failed') return <LoadFailed what="Your loans" />;
+
+  const unpaid = loans.filter(loan => loan.outstanding_principal > 0);
+  const nextRow = (loan: any) => loan.amortization?.schedule?.find((row: any) => !row.isPaid);
+
+  const openPayment = (loan: any) => {
+    setPayModalLoan(loan);
+    const defaultDebit = accounts.find(a => a.id !== loan.account_id && (a.type === 'bank' || a.type === 'savings' || a.type === 'current' || a.type === 'cash')) || accounts.find(a => a.id !== loan.account_id) || accounts[0];
+    if (defaultDebit) setPayAccountId(defaultDebit.id);
+    setPayDate(toDateKey(new Date()));
+  };
+
+  const add = (
+    <>
+      <button type="button" className="btn-secondary" onClick={() => openCreateModal('emi')}><Plus size={16} aria-hidden /> Add EMI</button>
+      <button type="button" className="btn-primary" onClick={() => openCreateModal('loan')}><Plus size={16} aria-hidden /> Add loan</button>
+    </>
+  );
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em' }}>Loans & EMIs</h1>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-            Track product purchase installments (gadgets, appliances, no-cost EMIs) and bank loans with complete amortization.
-          </p>
-        </div>
+    <>
+      <PageHeader title="Loans and EMIs" description="What you still owe, and when each one ends.">{loans.length > 0 && add}</PageHeader>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <button
-            className="btn-secondary"
-            onClick={() => openCreateModal('emi')}
-            style={{
-              borderColor: 'rgba(168, 85, 247, 0.4)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <ShoppingBag size={16} style={{ color: '#a855f7' }} />
-            <span>Add Purchase EMI</span>
-          </button>
-          <button className="btn-primary" onClick={() => openCreateModal('loan')}>
-            <Building2 size={16} />
-            <span>Add Bank Loan</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Segmented Filter Tabs */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.5rem',
-          borderBottom: '1px solid var(--border-default)',
-          paddingBottom: '0.5rem',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setTabFilter('all')}
-          style={{
-            fontSize: '0.875rem',
-            padding: '0.4rem 0.85rem',
-            borderRadius: 'var(--radius-md)',
-            border: 'none',
-            cursor: 'pointer',
-            fontWeight: 600,
-            backgroundColor: tabFilter === 'all' ? 'var(--brand-light)' : 'transparent',
-            color: tabFilter === 'all' ? 'var(--brand-primary)' : 'var(--text-secondary)',
-            transition: 'all var(--transition-fast)',
-          }}
-        >
-          All Items ({loans.length})
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTabFilter('emi')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.4rem',
-            fontSize: '0.875rem',
-            padding: '0.4rem 0.85rem',
-            borderRadius: 'var(--radius-md)',
-            border: 'none',
-            cursor: 'pointer',
-            fontWeight: 600,
-            backgroundColor: tabFilter === 'emi' ? 'rgba(168, 85, 247, 0.12)' : 'transparent',
-            color: tabFilter === 'emi' ? '#a855f7' : 'var(--text-secondary)',
-            transition: 'all var(--transition-fast)',
-          }}
-        >
-          <ShoppingBag size={15} />
-          <span>Purchase EMIs ({emiLoans.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTabFilter('loan')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.4rem',
-            fontSize: '0.875rem',
-            padding: '0.4rem 0.85rem',
-            borderRadius: 'var(--radius-md)',
-            border: 'none',
-            cursor: 'pointer',
-            fontWeight: 600,
-            backgroundColor: tabFilter === 'loan' ? 'rgba(59, 130, 246, 0.12)' : 'transparent',
-            color: tabFilter === 'loan' ? 'var(--brand-primary)' : 'var(--text-secondary)',
-            transition: 'all var(--transition-fast)',
-          }}
-        >
-          <Building2 size={15} />
-          <span>Bank Loans ({bankLoans.length})</span>
-        </button>
-      </div>
-
-      {/* Loans List */}
-      {loading ? (
-        <LoadingScreen compact message="Loading your loans & purchase EMI schedules..." />
-      ) : filteredLoans.length === 0 ? (
-        <div
-          className="card"
-          style={{
-            padding: '3rem 2rem',
-            textAlign: 'center',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '1rem',
-          }}
-        >
-          <div
-            style={{
-              width: '56px',
-              height: '56px',
-              borderRadius: '50%',
-              backgroundColor: 'var(--bg-subtle)',
-              color: 'var(--text-muted)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            {tabFilter === 'emi' ? <ShoppingBag size={28} /> : <CreditCard size={28} />}
-          </div>
-          <div>
-            <h3 style={{ fontSize: '1.1rem', fontWeight: 600, marginBottom: '0.35rem' }}>
-              {tabFilter === 'emi'
-                ? 'No Purchase EMIs Tracked'
-                : tabFilter === 'loan'
-                ? 'No Bank Loans Tracked'
-                : 'No Loans or EMIs Recorded'}
-            </h3>
-            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)', maxWidth: '420px', margin: '0 auto' }}>
-              {tabFilter === 'emi'
-                ? 'Record gadgets, phones, or appliances bought on card installments or No-Cost EMI to stay on top of monthly outflows.'
-                : 'Keep track of home loans, car loans, or education debts with automatic principal and interest tracking.'}
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
-            <button className="btn-secondary" onClick={() => openCreateModal('emi')}>
-              <ShoppingBag size={15} style={{ color: '#a855f7' }} /> Add Purchase EMI
-            </button>
-            <button className="btn-primary" onClick={() => openCreateModal('loan')}>
-              <Building2 size={15} /> Add Bank Loan
-            </button>
-          </div>
-        </div>
+      {loans.length === 0 ? (
+        <Panel flush>
+          <EmptyState title="No loans or EMIs yet" action={add}>
+            Add a home, car or personal loan, or something bought on instalments. You get the full repayment schedule with interest split out.
+          </EmptyState>
+        </Panel>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        <div className="stack">
+          <Figures>
+            <Figure label="Principal left"><MoneyDisplay amount={loans.reduce((sum, loan) => sum + (loan.outstanding_principal || 0), 0)} whole /></Figure>
+            <Figure label="Due each month"><MoneyDisplay amount={unpaid.reduce((sum, loan) => sum + (loan.emi_amount || 0), 0)} whole /></Figure>
+            <Figure label="Running">{unpaid.length}</Figure>
+          </Figures>
+
+          {emiLoans.length > 0 && bankLoans.length > 0 && (
+            <div>
+              <Segmented
+                label="Show"
+                value={tabFilter}
+                onChange={setTabFilter}
+                options={[
+                  { value: 'all', label: `All (${loans.length})` },
+                  { value: 'emi', label: `EMIs (${emiLoans.length})` },
+                  { value: 'loan', label: `Loans (${bankLoans.length})` },
+                ]}
+              />
+            </div>
+          )}
+
           {filteredLoans.map(loan => {
             const isExpanded = expandedLoanId === loan.id;
-            const amort = loan.amortization;
-            const isEmi = loan.type === 'emi';
-            const isFullyPaid = loan.outstanding_principal <= 0;
-
+            const repaid = loan.outstanding_principal <= 0;
+            const schedule: any[] = loan.amortization?.schedule || [];
+            const end = schedule[schedule.length - 1]?.paymentDate;
+            const facts = [
+              { label: 'Each month', value: <MoneyDisplay amount={loan.emi_amount} whole /> },
+              { label: 'Interest', value: loan.interest_rate === 0 ? 'No cost' : `${loan.interest_rate}% a year` },
+              { label: 'Paid', value: `${loan.paidCount} of ${loan.tenure_months}` },
+              { label: 'Ends', value: end ? formatDateWords(end) : `${loan.tenure_months} months` },
+            ];
             return (
-              <div key={loan.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                    <div
-                      style={{
-                        width: '42px',
-                        height: '42px',
-                        borderRadius: 'var(--radius-md)',
-                        backgroundColor: isEmi ? 'rgba(168, 85, 247, 0.12)' : 'rgba(59, 130, 246, 0.12)',
-                        color: isEmi ? '#a855f7' : 'var(--brand-primary)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {isEmi ? <ShoppingBag size={22} /> : <Building2 size={22} />}
+              <Panel
+                key={loan.id}
+                flush
+                title={<span className="cluster">{loan.name} <span className="badge">{loan.type === 'emi' ? 'EMI' : 'Loan'}</span>{repaid && <span className="badge badge-income">Repaid</span>}</span>}
+                note={[loan.account_name, `started ${formatDateWords(loan.start_date)}`].filter(Boolean).join(', ')}
+                action={!repaid && <button type="button" className="btn-secondary btn-sm" onClick={() => openPayment(loan)}>Record payment</button>}
+              >
+                <div className="panel-body stack">
+                  <div>
+                    <div className="spread" style={{ alignItems: 'baseline', marginBottom: '0.5rem' }}>
+                      <span><MoneyDisplay amount={loan.outstanding_principal} whole className="strong" /> <span className="muted">left of {formatWhole(loan.principal)}</span></span>
+                      <span className="num muted">{loan.progressPercent}% repaid</span>
                     </div>
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        <span style={{ fontWeight: 700, fontSize: '1.1rem' }}>{loan.name}</span>
-                        {/* Type Badge */}
-                        <span
-                          style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            padding: '0.15rem 0.5rem',
-                            borderRadius: 'var(--radius-full)',
-                            backgroundColor: isEmi ? 'rgba(168, 85, 247, 0.15)' : 'rgba(59, 130, 246, 0.15)',
-                            color: isEmi ? '#a855f7' : 'var(--brand-primary)',
-                            letterSpacing: '0.02em',
-                          }}
-                        >
-                          {isEmi
-                            ? loan.interest_rate === 0
-                              ? '0% No-Cost EMI'
-                              : 'Purchase Installment'
-                            : 'Bank Loan'}
-                        </span>
-                        {isFullyPaid && (
-                          <span
-                            style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              padding: '0.15rem 0.5rem',
-                              borderRadius: 'var(--radius-full)',
-                              backgroundColor: 'rgba(16, 185, 129, 0.15)',
-                              color: 'var(--color-income)',
-                            }}
-                          >
-                            ✓ Fully Repaid
-                          </span>
-                        )}
+                    {loan.tenure_months <= 60 ? (
+                      <div className="instalments" role="img" aria-label={`${loan.paidCount} of ${loan.tenure_months} instalments paid`}>
+                        {Array.from({ length: loan.tenure_months }, (_, index) => (
+                          <i key={index} className={index < loan.paidCount ? 'is-paid' : index === loan.paidCount && !repaid ? 'is-next' : ''} style={{ '--i': Math.min(index, 30) } as React.CSSProperties} />
+                        ))}
                       </div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                        Charged to <strong>{loan.account_name || 'Linked Account'}</strong> • Started {formatDateDMY(loan.start_date)}
-                      </div>
-                    </div>
+                    ) : <Meter percent={loan.progressPercent} tone="good" label={`${loan.name} repaid`} />}
                   </div>
-
-                  {/* Actions */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    {!isFullyPaid && (
-                      <button
-                        className="btn-primary"
-                        onClick={() => {
-                          setPayModalLoan(loan);
-                          const defaultDebit = accounts.find(a => a.id !== loan.account_id && (a.type === 'bank' || a.type === 'savings' || a.type === 'current' || a.type === 'cash')) || accounts.find(a => a.id !== loan.account_id) || accounts[0];
-                          if (defaultDebit) setPayAccountId(defaultDebit.id);
-                          setPayDate(new Date().toISOString().substring(0, 10));
-                        }}
-                        style={{
-                          fontSize: '0.78rem',
-                          padding: '0.4rem 0.8rem',
-                          backgroundColor: isEmi ? '#8b5cf6' : undefined,
-                        }}
-                      >
-                        <Wallet size={14} /> Pay Installment (₹{Math.round(loan.emi_amount / 100).toLocaleString('en-IN')})
-                      </button>
-                    )}
-
-                    <button
-                      className="btn-secondary"
-                      onClick={() => setExpandedLoanId(isExpanded ? null : loan.id)}
-                      style={{ fontSize: '0.78rem', padding: '0.4rem 0.75rem' }}
-                    >
-                      {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                      <span>{isExpanded ? 'Hide Schedule' : 'View Schedule'}</span>
+                  <dl className="facts">
+                    {facts.map(fact => <div key={fact.label}><dt>{fact.label}</dt><dd className="num">{fact.value}</dd></div>)}
+                  </dl>
+                  {loan.notes && <p className="small muted">{loan.notes}</p>}
+                  {schedule.length > 0 && (
+                    <button type="button" className="link small" style={{ alignSelf: 'flex-start' }} aria-expanded={isExpanded} onClick={() => setExpandedLoanId(isExpanded ? null : loan.id)}>
+                      {isExpanded ? 'Hide schedule' : 'Show schedule'} {isExpanded ? <ChevronUp size={15} aria-hidden /> : <ChevronDown size={15} aria-hidden />}
                     </button>
-                  </div>
+                  )}
                 </div>
-
-                {/* Key Metrics Grid */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
-                    gap: '1rem',
-                    backgroundColor: 'var(--bg-subtle)',
-                    padding: '1rem',
-                    borderRadius: 'var(--radius-md)',
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-                      {isEmi ? 'MONTHLY INSTALLMENT' : 'MONTHLY EMI'}
-                    </div>
-                    <MoneyDisplay amount={loan.emi_amount} size="lg" weight="bold" />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-                      {isEmi ? 'REMAINING BALANCE' : 'OUTSTANDING PRINCIPAL'}
-                    </div>
-                    <MoneyDisplay amount={loan.outstanding_principal} size="lg" weight="bold" colored />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-                      INTEREST RATE
-                    </div>
-                    <div style={{ fontSize: '1.25rem', fontWeight: 700 }}>
-                      {loan.interest_rate === 0 ? '0% (No-Cost)' : `${loan.interest_rate}% p.a.`}
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-                      {isEmi ? 'TOTAL TENURE' : 'LOAN TENURE'}
-                    </div>
-                    <div style={{ fontSize: '1.25rem', fontWeight: 700 }}>{loan.tenure_months} Months</div>
-                  </div>
-                </div>
-
-                {/* Progress bar */}
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '0.25rem' }}>
-                    <span>
-                      Principal Repaid: ₹{Math.round(loan.paidPrincipal / 100).toLocaleString('en-IN')} of ₹
-                      {Math.round(loan.principal / 100).toLocaleString('en-IN')}
-                    </span>
-                    <span style={{ fontWeight: 600, color: 'var(--color-income)' }}>{loan.progressPercent}% Completed</span>
-                  </div>
-                  <div className="progress-bar-bg" style={{ height: '8px' }}>
-                    <div
-                      className="progress-bar-fill"
-                      style={{
-                        width: `${loan.progressPercent}%`,
-                        backgroundColor: 'var(--color-income)',
-                      }}
-                    />
-                  </div>
-                </div>
-
-                {/* Expanded Amortization Schedule */}
-                {isExpanded && amort && (
-                  <div style={{ borderTop: '1px solid var(--border-default)', paddingTop: '1rem' }}>
-                    <h4 style={{ fontSize: '0.875rem', fontWeight: 600, marginBottom: '0.75rem' }}>
-                      {isEmi ? 'Installment Schedule Breakdown' : 'Monthly Amortization Schedule'}
-                    </h4>
-                    <div style={{ maxHeight: '280px', overflowY: 'auto', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-md)' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.75rem' }}>
-                        <thead>
-                          <tr style={{ backgroundColor: 'var(--bg-subtle)', borderBottom: '1px solid var(--border-default)' }}>
-                            <th style={{ padding: '0.5rem 0.75rem' }}>Month</th>
-                            <th style={{ padding: '0.5rem 0.75rem' }}>Date</th>
-                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>Installment</th>
-                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>Principal</th>
-                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>Interest</th>
-                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>Remaining Balance</th>
-                            <th style={{ padding: '0.5rem 0.75rem', textAlign: 'center' }}>Status</th>
+                {isExpanded && (
+                  <div className="table-wrap schedule">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th scope="col">#</th>
+                          <th scope="col">Date</th>
+                          <th scope="col" className="right">Instalment</th>
+                          <th scope="col" className="right only-wide">Principal</th>
+                          <th scope="col" className="right only-wide">Interest</th>
+                          <th scope="col" className="right">Left after</th>
+                          <th scope="col">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {schedule.map(row => (
+                          <tr key={row.monthNumber} className={row.isPaid ? 'muted' : ''}>
+                            <td className="num">{row.monthNumber}</td>
+                            <td className="num">{formatDateWords(row.paymentDate)}</td>
+                            <td className="right"><MoneyDisplay amount={row.emi} whole /></td>
+                            <td className="right only-wide"><MoneyDisplay amount={row.principalComponent} whole /></td>
+                            <td className="right only-wide"><MoneyDisplay amount={row.interestComponent} whole /></td>
+                            <td className="right"><MoneyDisplay amount={row.remainingBalance ?? row.remainingPrincipal} whole /></td>
+                            <td>{row.isPaid ? 'Paid' : row === nextRow(loan) ? <span className="badge badge-transfer">Next</span> : ''}</td>
                           </tr>
-                        </thead>
-                        <tbody>
-                          {amort.schedule.map((row: any) => (
-                            <tr key={row.monthNumber} style={{ borderBottom: '1px solid var(--border-default)' }}>
-                              <td style={{ padding: '0.4rem 0.75rem' }}>#{row.monthNumber}</td>
-                              <td style={{ padding: '0.4rem 0.75rem' }}>{row.paymentDate}</td>
-                              <td style={{ padding: '0.4rem 0.75rem', textAlign: 'right', fontWeight: 600 }}>
-                                ₹{Math.round(row.emi / 100).toLocaleString('en-IN')}
-                              </td>
-                              <td style={{ padding: '0.4rem 0.75rem', textAlign: 'right', color: 'var(--color-income)' }}>
-                                ₹{Math.round(row.principalComponent / 100).toLocaleString('en-IN')}
-                              </td>
-                              <td style={{ padding: '0.4rem 0.75rem', textAlign: 'right', color: 'var(--color-expense)' }}>
-                                ₹{Math.round(row.interestComponent / 100).toLocaleString('en-IN')}
-                              </td>
-                              <td style={{ padding: '0.4rem 0.75rem', textAlign: 'right', fontWeight: 600 }}>
-                                ₹{Math.round((row.remainingBalance ?? row.remainingPrincipal) / 100).toLocaleString('en-IN')}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
-              </div>
+              </Panel>
             );
           })}
         </div>
       )}
 
-      {/* Record Loan or Purchase EMI Modal */}
       {isOpen && (
-        <div className="modal-overlay" onClick={() => setIsOpen(false)}>
-          <div
-            className="modal-content"
-            onClick={e => e.stopPropagation()}
-            style={{ maxWidth: '520px', padding: '1.5rem', overflow: 'visible' }}
-          >
-            {/* Modal Header */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <div>
-                <h2 style={{ fontSize: '1.2rem', fontWeight: 700 }}>
-                  {recordType === 'emi' ? 'Record Purchase / Product EMI' : 'Record Bank Loan'}
-                </h2>
-                <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '2px 0 0 0' }}>
-                  {recordType === 'emi'
-                    ? 'Track gadgets, electronics, or appliances on 0% No-Cost or Card EMI.'
-                    : 'Track mortgages, vehicle loans, or personal debts with interest schedules.'}
-                </p>
-              </div>
-              <button className="btn-icon" onClick={() => setIsOpen(false)}>
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Segmented Mode Selector */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: '0.375rem',
-                backgroundColor: 'var(--bg-subtle)',
-                padding: '0.25rem',
-                borderRadius: 'var(--radius-md)',
-                marginBottom: '1.25rem',
+        <Modal
+          title={recordType === 'emi' ? 'Add EMI' : 'Add loan'}
+          onClose={() => setIsOpen(false)}
+          onSubmit={handleCreate}
+          footer={
+            <>
+              <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+              <button type="submit" className="btn-primary">{recordType === 'emi' ? 'Add EMI' : 'Add loan'}</button>
+            </>
+          }
+        >
+          <div className="form">
+            <Segmented
+              block
+              label="Kind"
+              value={recordType}
+              onChange={kind => {
+                setRecordType(kind);
+                setInterestRateStr(kind === 'emi' ? '0' : '8.5');
+                setTenureMonthsStr(kind === 'emi' ? '6' : '60');
               }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setRecordType('emi');
-                  setInterestRateStr('0');
-                  setTenureMonthsStr('6');
-                }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '0.4rem',
-                  padding: '0.5rem',
-                  borderRadius: 'var(--radius-sm)',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  backgroundColor: recordType === 'emi' ? 'var(--bg-surface)' : 'transparent',
-                  color: recordType === 'emi' ? '#a855f7' : 'var(--text-muted)',
-                  boxShadow: recordType === 'emi' ? 'var(--shadow-sm)' : 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
-              >
-                <ShoppingBag size={15} />
-                <span>Product / Purchase EMI</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setRecordType('loan');
-                  setInterestRateStr('8.5');
-                  setTenureMonthsStr('60');
-                }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '0.4rem',
-                  padding: '0.5rem',
-                  borderRadius: 'var(--radius-sm)',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  backgroundColor: recordType === 'loan' ? 'var(--bg-surface)' : 'transparent',
-                  color: recordType === 'loan' ? 'var(--brand-primary)' : 'var(--text-muted)',
-                  boxShadow: recordType === 'loan' ? 'var(--shadow-sm)' : 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
-              >
-                <Building2 size={15} />
-                <span>Bank Loan</span>
-              </button>
+              options={[{ value: 'emi', label: 'Purchase on EMI' }, { value: 'loan', label: 'Bank loan' }]}
+            />
+            <Field label={recordType === 'emi' ? 'What you bought' : 'Loan name'}>
+              <input type="text" required placeholder={recordType === 'emi' ? 'Phone' : 'Home loan'} className="form-input" value={name} onChange={e => setName(e.target.value)} />
+            </Field>
+            <div className="form-row">
+              <Field label={recordType === 'emi' ? 'Price' : 'Amount borrowed'}>
+                <MoneyInput required placeholder={recordType === 'emi' ? '85,000' : '8,00,000'} value={principalStr} onValue={setPrincipalStr} />
+              </Field>
+              <Field label="Interest, % a year" hint={recordType === 'emi' ? '0 for no-cost EMI' : undefined}>
+                <input type="number" step="0.01" min="0" required className="form-input num" value={interestRateStr} onChange={e => setInterestRateStr(e.target.value)} />
+              </Field>
             </div>
-
-            <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                  {recordType === 'emi' ? 'PRODUCT / PURCHASE NAME *' : 'LOAN PURPOSE / NAME *'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder={recordType === 'emi' ? 'e.g. MacBook Pro M3, iPhone 16 Pro, Sony 4K TV' : 'e.g. Home Loan, Car Loan, Education Loan'}
-                  className="input-field"
-                  value={name}
-                  onChange={e => setName(e.target.value)}
+            <div className="form-row">
+              <div className="stack stack-sm">
+                <Field label="Months">
+                  <input type="number" min="1" required className="form-input num" value={tenureMonthsStr} onChange={e => setTenureMonthsStr(e.target.value)} />
+                </Field>
+                <Segmented
+                  block
+                  label="Common lengths"
+                  value={tenureMonthsStr}
+                  onChange={setTenureMonthsStr}
+                  options={(recordType === 'emi' ? ['3', '6', '9', '12'] : ['12', '36', '60', '120']).map(value => ({ value, label: value }))}
                 />
               </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                    {recordType === 'emi' ? 'TOTAL PURCHASE PRICE (₹) *' : 'PRINCIPAL AMOUNT (₹) *'}
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    placeholder={recordType === 'emi' ? '85,000' : '8,00,000'}
-                    className="input-field"
-                    value={principalStr}
-                    onChange={e => setPrincipalStr(formatIndianNumberString(e.target.value))}
-                  />
-                </div>
-
-                <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-                    <label style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                      INTEREST RATE (% P.A.) *
-                    </label>
-                    {recordType === 'emi' && (
-                      <span style={{ fontSize: '0.68rem', color: '#a855f7', fontWeight: 600 }}>0% for No-Cost</span>
-                    )}
-                  </div>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    placeholder="0"
-                    className="input-field"
-                    value={interestRateStr}
-                    onChange={e => setInterestRateStr(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                    TENURE (MONTHS) *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    placeholder={recordType === 'emi' ? '6' : '60'}
-                    className="input-field"
-                    value={tenureMonthsStr}
-                    onChange={e => setTenureMonthsStr(e.target.value)}
-                  />
-                  {/* Tenure presets */}
-                  <div style={{ display: 'flex', gap: '0.25rem', marginTop: '0.35rem' }}>
-                    {(recordType === 'emi' ? [3, 6, 9, 12] : [12, 36, 60, 120]).map(m => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => setTenureMonthsStr(m.toString())}
-                        style={{
-                          fontSize: '0.68rem',
-                          padding: '1px 5px',
-                          borderRadius: 'var(--radius-sm)',
-                          backgroundColor: tenureMonthsStr === m.toString() ? 'var(--brand-primary)' : 'var(--bg-subtle)',
-                          color: tenureMonthsStr === m.toString() ? '#fff' : 'var(--text-muted)',
-                          border: '1px solid var(--border-default)',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {m}M
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                    {recordType === 'emi' ? 'FIRST EMI DATE *' : 'START DATE *'}
-                  </label>
-                  <ModernDatePicker
-                    value={startDate}
-                    onChange={setStartDate}
-                    placeholder="Select start date"
-                    align="right"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                  {recordType === 'emi' ? 'DEBIT CARD / ACCOUNT FOR MONTHLY EMI' : 'DEBIT ACCOUNT FOR EMIs'}
-                </label>
-                <select
-                  className="input-field"
-                  value={accountId}
-                  onChange={e => setAccountId(e.target.value)}
-                >
-                  {accounts.map(a => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.type})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  style={{ backgroundColor: recordType === 'emi' ? '#8b5cf6' : undefined }}
-                >
-                  {recordType === 'emi' ? 'Save Purchase EMI' : 'Calculate & Save Loan'}
-                </button>
-              </div>
-            </form>
+              <Field label={recordType === 'emi' ? 'First EMI on' : 'Started on'}>
+                <ModernDatePicker value={startDate} onChange={setStartDate} align="end" required />
+              </Field>
+            </div>
+            <Field label={recordType === 'emi' ? 'Card or account it is charged to' : 'Account it is paid from'}>
+              <select className="form-select" value={accountId} onChange={e => setAccountId(e.target.value)}>
+                {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Note (optional)"><input type="text" className="form-input" value={notes} onChange={e => setNotes(e.target.value)} /></Field>
           </div>
-        </div>
+        </Modal>
       )}
 
-      {/* Pay EMI Modal */}
       {payModalLoan && (
-        <div className="modal-overlay" onClick={() => setPayModalLoan(null)}>
-          <div
-            className="modal-content"
-            onClick={e => e.stopPropagation()}
-            style={{ maxWidth: '440px', padding: '1.5rem', overflow: 'visible' }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <div
-                  style={{
-                    width: '36px',
-                    height: '36px',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                    color: 'var(--color-income)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Wallet size={20} />
-                </div>
-                <div>
-                  <h3 style={{ fontSize: '1.1rem', fontWeight: 700 }}>Record Installment Payment</h3>
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: 0 }}>
-                    {payModalLoan.name}
-                  </p>
-                </div>
-              </div>
-              <button className="btn-icon" onClick={() => setPayModalLoan(null)}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleRecordPayment} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              {/* Payment Summary Box */}
-              <div
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  padding: '1rem',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--border-default)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>MONTHLY INSTALLMENT</div>
-                  <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--color-expense)' }}>
-                    ₹{Math.round(payModalLoan.emi_amount / 100).toLocaleString('en-IN')}
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 600 }}>OUTSTANDING AFTER</div>
-                  <div style={{ fontSize: '1.1rem', fontWeight: 600 }}>
-                    ₹{Math.max(0, Math.round((payModalLoan.outstanding_principal - payModalLoan.emi_amount) / 100)).toLocaleString('en-IN')}
-                  </div>
-                </div>
-              </div>
-
-              {payModalLoan.account_name && (
-                <div
-                  style={{
-                    padding: '0.6rem 0.75rem',
-                    borderRadius: 'var(--radius-md)',
-                    backgroundColor: 'rgba(59, 130, 246, 0.08)',
-                    border: '1px solid rgba(59, 130, 246, 0.2)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontSize: '0.78rem',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                    <CreditCard size={15} style={{ color: 'var(--brand-primary)' }} />
-                    <span>Target Account: <strong>{payModalLoan.account_name}</strong></span>
-                  </div>
-                  <span style={{ fontSize: '0.7rem', color: 'var(--brand-primary)', fontWeight: 600 }}>Repayment Transfer</span>
-                </div>
-              )}
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                  PAY FROM ACCOUNT (LIQUID CASH / BANK) *
-                </label>
-                <select
-                  className="input-field"
-                  value={payAccountId}
-                  onChange={e => setPayAccountId(e.target.value)}
-                >
-                  {accounts.map(a => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({a.type}) - Balance: ₹{Math.round(a.current_balance / 100).toLocaleString('en-IN')}
-                    </option>
-                  ))}
-                </select>
-                <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                  This will record a repayment transfer from your selected account to {payModalLoan.account_name || 'the linked debt account'}, reducing both your liquid cash and debt.
-                </p>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                  PAYMENT DATE *
-                </label>
-                <ModernDatePicker
-                  value={payDate}
-                  onChange={setPayDate}
-                  align="right"
-                  required
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button type="button" className="btn-secondary" onClick={() => setPayModalLoan(null)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary" disabled={payLoading}>
-                  {payLoading ? 'Recording...' : 'Confirm & Record Payment'}
-                </button>
-              </div>
-            </form>
+        <Modal
+          title="Record payment"
+          description={payModalLoan.name}
+          size="sm"
+          busy={payLoading}
+          onClose={() => setPayModalLoan(null)}
+          onSubmit={handleRecordPayment}
+          footer={
+            <>
+              <button type="button" className="btn-secondary" onClick={() => setPayModalLoan(null)} disabled={payLoading}>Cancel</button>
+              <button type="submit" className="btn-primary" disabled={payLoading}>{payLoading ? 'Recording…' : 'Record payment'}</button>
+            </>
+          }
+        >
+          <div className="form">
+            <dl className="facts">
+              <div><dt>Instalment</dt><dd><MoneyDisplay amount={payModalLoan.emi_amount} /></dd></div>
+              <div><dt>Principal left now</dt><dd><MoneyDisplay amount={payModalLoan.outstanding_principal} /></dd></div>
+            </dl>
+            <Field
+              label="Pay from"
+              hint={payModalLoan.account_id && payModalLoan.account_id !== payAccountId
+                ? `Recorded as a transfer to ${payModalLoan.account_name || 'the linked account'}, so both balances change.`
+                : 'Recorded as an expense from this account.'}
+            >
+              <select className="form-select" value={payAccountId} onChange={e => setPayAccountId(e.target.value)}>
+                {accounts.map(a => <option key={a.id} value={a.id}>{a.name}, {formatMoney(a.current_balance, a.currency)}</option>)}
+              </select>
+            </Field>
+            <Field label="Paid on"><ModernDatePicker value={payDate} onChange={setPayDate} required /></Field>
           </div>
-        </div>
+        </Modal>
       )}
-    </div>
+    </>
   );
 }

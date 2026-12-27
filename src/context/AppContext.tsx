@@ -57,6 +57,9 @@ interface AppContextType {
   isImportModalOpen: boolean;
   openImportModal: () => void;
   closeImportModal: () => void;
+  isHelpOpen: boolean;
+  openHelp: () => void;
+  closeHelp: () => void;
   transactionModalType: 'expense' | 'income' | 'transfer';
   preselectedAccountId?: string;
   toasts: Toast[];
@@ -101,6 +104,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [editingTransaction, setEditingTransaction] = useState<any>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [asyncOpCount, setAsyncOpCount] = useState(0);
@@ -159,7 +163,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setIsAuthenticated(true);
     await checkAuth();
     triggerRefresh();
-    showToast('Entered demo sandbox mode. Try out features freely!');
+    showToast('Demo opened with sample data');
   }, [checkAuth, triggerRefresh, showToast]);
 
   const logout = useCallback(async () => {
@@ -174,7 +178,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setIsAuthenticated(false);
     setIsDemoMode(false);
     setCurrentUser(null);
-    showToast('Logged out successfully');
+    showToast('Signed out');
     triggerRefresh();
 
     if (typeof window !== 'undefined' && window.location.pathname !== '/') {
@@ -281,11 +285,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const openImportModal = useCallback(() => setIsImportModalOpen(true), []);
   const closeImportModal = useCallback(() => setIsImportModalOpen(false), []);
 
+  const openHelp = useCallback(() => setIsHelpOpen(true), []);
+  const closeHelp = useCallback(() => setIsHelpOpen(false), []);
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
-      const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      const isInput = target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable);
 
       // Cmd+K / Ctrl+K - open or toggle command palette everywhere
       if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'k' || e.code === 'KeyK')) {
@@ -295,18 +302,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         return;
       }
 
-      if (e.key === 'Escape') {
-        if (isCommandPaletteOpen) setIsCommandPaletteOpen(false);
-        if (isCategoryModalOpen) setIsCategoryModalOpen(false);
-        if (isTransactionModalOpen) {
-          setIsTransactionModalOpen(false);
-          setEditingTransaction(null);
-        }
-        if (isImportModalOpen) setIsImportModalOpen(false);
-        return;
-      }
-
-      if (isInput) return;
+      // Single letters act on the page, so not while typing, in a browser shortcut, or behind an open dialog.
+      // Escape is handled by the dialogs themselves (useEscape), so that only the top one closes.
+      if (isInput || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('[aria-modal="true"]')) return;
 
       if (e.key.toLowerCase() === 'n') {
         e.preventDefault();
@@ -323,7 +321,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isCommandPaletteOpen, isTransactionModalOpen, isImportModalOpen, openCommandPalette, openTransactionModal]);
+  }, [openCommandPalette, openTransactionModal]);
 
   const openAccountModal = useCallback(() => setIsAccountModalOpen(true), []);
   const closeAccountModal = useCallback(() => setIsAccountModalOpen(false), []);
@@ -342,7 +340,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         return false;
       }
       setCurrentUser(data.user);
-      showToast(`Switched account to ${data.user.name}`, 'success');
+      showToast(`Switched to ${data.user.name}`, 'success');
       triggerRefresh();
       return true;
     } catch {
@@ -466,6 +464,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         isImportModalOpen,
         openImportModal,
         closeImportModal,
+        isHelpOpen,
+        openHelp,
+        closeHelp,
         transactionModalType,
         preselectedAccountId,
         toasts,

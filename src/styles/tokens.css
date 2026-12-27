@@ -1,138 +1,178 @@
 :root {
-  /* Fonts */
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: var(--font-anek), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Anek has a width axis: headings and headline figures are set wide */
+  --wide: 116%;
 
-  /* Theme tokens: Light Mode */
-  --bg-app: #f8fafc;
-  --bg-surface: #ffffff;
-  --bg-surface-elevated: #ffffff;
-  --bg-subtle: #f1f5f9;
-  --bg-hover: #e2e8f0;
-  --bg-active: #cbd5e1;
-
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #94a3b8;
-  --text-inverse: #ffffff;
-
-  --border-subtle: #f1f5f9;
-  --border-default: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --border-focus: #4f46e5;
-
-  /* Financial Semantic Colors */
-  --color-income: #10b981;
-  --color-income-subtle: #ecfdf5;
-  --color-expense: #ef4444;
-  --color-expense-subtle: #fef2f2;
-  --color-transfer: #3b82f6;
-  --color-transfer-subtle: #eff6ff;
-  --color-warning: #f59e0b;
-  --color-warning-subtle: #fffbeb;
-  --color-asset: #6366f1;
-  --color-liability: #dc2626;
-
-  /* Brand / Primary */
-  --brand-primary: #4f46e5;
-  --brand-hover: #4338ca;
-  --brand-light: #e0e7ff;
-
-  /* Shadows */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.04);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.04);
-  --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.05);
-  --shadow-modal: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-
-  /* Radii */
-  --radius-sm: 6px;
+  --radius-sm: 7px;
   --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
   --radius-full: 9999px;
 
-  /* Transitions */
-  --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  --transition-normal: 250ms cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-fast: 140ms ease-out;
+  --transition-normal: 320ms var(--ease-out);
+
+  --z-sticky: 20;
+  --z-nav: 30;
+  --z-modal: 100;
+  --z-popover: 150;
+  --z-toast: 200;
+
+  /* The two brand colours, the same in both themes. Each comes with the text that sits on it. */
+  --signal: #ffb71b;
+  --signal-hover: #ffc64a;
+  --on-signal: #10231f;
+  --on-signal-muted: #4a3a0c;
+  --deep: #0b3b38;
+  --deep-raised: #14504b;
+  --on-deep: #f3f8f6;
+  --on-deep-muted: #a9cbc4;
+  --deep-owed: #ff9b78;
+
+  /* Income is green, ordinary spending is plain ink, red means a problem or a loss */
+  --bg-app: #edf1ef;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #ffffff;
+  --bg-sidebar: #edf1ef;
+  --bg-subtle: #f0f4f2;
+  --bg-hover: #e4eae7;
+  --bg-active: #d5dedb;
+  --text-primary: #0f2421;
+  --text-secondary: #3c524e;
+  --text-muted: #566a66;
+  --text-inverse: #ffffff;
+  --border-subtle: #ebf0ee;
+  --border-default: #dde5e2;
+  --border-strong: #bccac6;
+  --border-focus: #0b7767;
+  --color-income: #07725f;
+  --color-income-subtle: #dcf3ec;
+  --color-expense: #bf2f26;
+  --color-expense-subtle: #fde9e6;
+  --color-transfer: #2358ad;
+  --color-transfer-subtle: #e3ecfb;
+  --color-warning: #8f4d00;
+  --color-warning-subtle: #ffefd0;
+  --color-danger: var(--color-expense);
+  --brand-primary: #086b5d;
+  --brand-light: #dcf3ec;
+  --brand-fill: #0b3b38;
+  --brand-fill-hover: #14504b;
+  --danger-fill: #bf2f26;
+  --danger-fill-hover: #a3261e;
+  --on-fill: #ffffff;
+  --chart-1: #f2a100;
+  --chart-2: #0c8f78;
+  --chart-3: #e2581c;
+  --chart-track: #e3eae7;
+  --chart-grid: #e8eeec;
+  --scrim: rgba(8, 28, 26, 0.48);
+  --shadow-card: 0 1px 2px rgba(11, 45, 42, 0.05);
+  --shadow-lift: 0 2px 4px rgba(11, 45, 42, 0.05), 0 12px 28px rgba(11, 45, 42, 0.12);
+  --shadow-pop: 0 2px 4px rgba(11, 45, 42, 0.06), 0 14px 36px rgba(11, 45, 42, 0.18);
+  --shadow-modal: 0 4px 10px rgba(11, 45, 42, 0.1), 0 32px 72px rgba(11, 45, 42, 0.3);
+
+  /* Names from AGENTS.md, kept as aliases */
+  --bg-primary: var(--bg-app);
+  --card-bg: var(--bg-surface);
+  --border-color: var(--border-default);
+
+  color-scheme: light;
 }
 
 [data-theme='dark'] {
-  --bg-app: #090a0f;
-  --bg-surface: #12131a;
-  --bg-surface-elevated: #1a1b24;
-  --bg-subtle: #1c1d28;
-  --bg-hover: #262838;
-  --bg-active: #32354a;
+  --bg-app: #0b1312;
+  --bg-surface: #14201e;
+  --bg-surface-elevated: #1b2a27;
+  --bg-sidebar: #0b1312;
+  --bg-subtle: #1b2926;
+  --bg-hover: #22332f;
+  --bg-active: #2d423d;
+  --text-primary: #ecf3f1;
+  --text-secondary: #b0c2bd;
+  --text-muted: #8fa39e;
+  --text-inverse: #0b1312;
+  --border-subtle: #1d2b28;
+  --border-default: #273834;
+  --border-strong: #40564f;
+  --border-focus: #5fcdb6;
+  --color-income: #57cfb0;
+  --color-income-subtle: #123830;
+  --color-expense: #ff9283;
+  --color-expense-subtle: #43201d;
+  --color-transfer: #8db6fa;
+  --color-transfer-subtle: #1b2f4d;
+  --color-warning: #ffc067;
+  --color-warning-subtle: #3a2a10;
+  --color-danger: var(--color-expense);
+  --brand-primary: #6ad6bf;
+  --brand-light: #123830;
+  --brand-fill: #e4efec;
+  --brand-fill-hover: #ffffff;
+  --danger-fill: #c3423a;
+  --danger-fill-hover: #d3524a;
+  --on-fill: #0f2421;
+  --chart-1: #cb8a12;
+  --chart-2: #1fa98a;
+  --chart-3: #ea6e38;
+  --chart-track: #273834;
+  --chart-grid: #22312e;
+  --scrim: rgba(2, 8, 7, 0.68);
+  --shadow-card: none;
+  --shadow-lift: 0 12px 28px rgba(0, 0, 0, 0.4);
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55);
+  --shadow-modal: 0 32px 72px rgba(0, 0, 0, 0.7);
 
-  --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --text-inverse: #0f172a;
-
-  --border-subtle: #1e202e;
-  --border-default: #2a2d40;
-  --border-strong: #3e425e;
-  --border-focus: #6366f1;
-
-  --color-income: #10b981;
-  --color-income-subtle: rgba(16, 185, 129, 0.15);
-  --color-expense: #f43f5e;
-  --color-expense-subtle: rgba(244, 63, 94, 0.15);
-  --color-transfer: #60a5fa;
-  --color-transfer-subtle: rgba(96, 165, 250, 0.15);
-  --color-warning: #fbbf24;
-  --color-warning-subtle: rgba(251, 191, 36, 0.15);
-  --color-asset: #818cf8;
-  --color-liability: #f87171;
-
-  --brand-primary: #6366f1;
-  --brand-hover: #4f46e5;
-  --brand-light: rgba(99, 102, 241, 0.2);
-
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.6);
-  --shadow-modal: 0 25px 50px -12px rgba(0, 0, 0, 0.8);
+  color-scheme: dark;
 }
 
+/* Same values as [data-theme='dark'], for a page whose theme script did not run */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    --bg-app: #090a0f;
-    --bg-surface: #12131a;
-    --bg-surface-elevated: #1a1b24;
-    --bg-subtle: #1c1d28;
-    --bg-hover: #262838;
-    --bg-active: #32354a;
+  :root:not([data-theme]) {
+    --bg-app: #0b1312;
+    --bg-surface: #14201e;
+    --bg-surface-elevated: #1b2a27;
+    --bg-sidebar: #0b1312;
+    --bg-subtle: #1b2926;
+    --bg-hover: #22332f;
+    --bg-active: #2d423d;
+    --text-primary: #ecf3f1;
+    --text-secondary: #b0c2bd;
+    --text-muted: #8fa39e;
+    --text-inverse: #0b1312;
+    --border-subtle: #1d2b28;
+    --border-default: #273834;
+    --border-strong: #40564f;
+    --border-focus: #5fcdb6;
+    --color-income: #57cfb0;
+    --color-income-subtle: #123830;
+    --color-expense: #ff9283;
+    --color-expense-subtle: #43201d;
+    --color-transfer: #8db6fa;
+    --color-transfer-subtle: #1b2f4d;
+    --color-warning: #ffc067;
+    --color-warning-subtle: #3a2a10;
+    --color-danger: var(--color-expense);
+    --brand-primary: #6ad6bf;
+    --brand-light: #123830;
+    --brand-fill: #e4efec;
+    --brand-fill-hover: #ffffff;
+    --danger-fill: #c3423a;
+    --danger-fill-hover: #d3524a;
+    --on-fill: #0f2421;
+    --chart-1: #cb8a12;
+    --chart-2: #1fa98a;
+    --chart-3: #ea6e38;
+    --chart-track: #273834;
+    --chart-grid: #22312e;
+    --scrim: rgba(2, 8, 7, 0.68);
+    --shadow-card: none;
+    --shadow-lift: 0 12px 28px rgba(0, 0, 0, 0.4);
+    --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.55);
+    --shadow-modal: 0 32px 72px rgba(0, 0, 0, 0.7);
 
-    --text-primary: #f8fafc;
-    --text-secondary: #94a3b8;
-    --text-muted: #64748b;
-    --text-inverse: #0f172a;
-
-    --border-subtle: #1e202e;
-    --border-default: #2a2d40;
-    --border-strong: #3e425e;
-    --border-focus: #6366f1;
-
-    --color-income: #10b981;
-    --color-income-subtle: rgba(16, 185, 129, 0.15);
-    --color-expense: #f43f5e;
-    --color-expense-subtle: rgba(244, 63, 94, 0.15);
-    --color-transfer: #60a5fa;
-    --color-transfer-subtle: rgba(96, 165, 250, 0.15);
-    --color-warning: #fbbf24;
-    --color-warning-subtle: rgba(251, 191, 36, 0.15);
-    --color-asset: #818cf8;
-    --color-liability: #f87171;
-
-    --brand-primary: #6366f1;
-    --brand-hover: #4f46e5;
-    --brand-light: rgba(99, 102, 241, 0.2);
-
-    --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
-    --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.5);
-    --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.6);
-    --shadow-modal: 0 25px 50px -12px rgba(0, 0, 0, 0.8);
+    color-scheme: dark;
   }
 }

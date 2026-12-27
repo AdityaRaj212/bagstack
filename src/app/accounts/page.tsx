@@ -1,34 +1,31 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
+import { Minus, Pencil, Plus, Scale, Star, Trash2 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { MoneyDisplay } from '@/components/MoneyDisplay';
-import {
-  Plus,
-  Landmark,
-  CreditCard,
-  Wallet,
-  TrendingUp,
-  CheckCircle2,
-  AlertCircle,
-  X,
-  Scale,
-  Star,
-  Trash2,
-  Pencil,
-  Loader2,
-} from 'lucide-react';
+import { RollContext } from '@/components/motion';
 import { BankAndCreditAccountModal } from '@/components/BankAndCreditAccountModal';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ModernDatePicker } from '@/components/ModernDatePicker';
-import { formatIndianNumberString, parseIndianNumber } from '@/lib/amount-evaluator';
+import { Dot, EmptyState, Field, Figure, Figures, LoadFailed, Meter, Modal, MoneyInput, Notice, PageHeader, PageSkeleton, Panel, RowMenu } from '@/components/ui';
+import { toDateKey } from '@/lib/date';
+import { formatWhole } from '@/lib/money';
+import { parseIndianNumber } from '@/lib/amount-evaluator';
+
+const TYPE_LABELS: Record<string, string> = {
+  savings: 'Savings', checking: 'Current', cash: 'Cash', investment: 'Investments', credit_card: 'Credit card', loan: 'Loan', fixed_deposit: 'Fixed deposit', wallet: 'Wallet',
+};
+
+const typeLabel = (type: string) => TYPE_LABELS[type] ?? type.replace(/_/g, ' ');
 
 export default function AccountsPage() {
   const { openTransactionModal, showToast, refreshKey, triggerRefresh, startAsyncOp, stopAsyncOp } = useApp();
 
   const [accounts, setAccounts] = useState<any[]>([]);
   const [loans, setLoans] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [settingDefaultId, setSettingDefaultId] = useState<string | null>(null);
   const [isNewAccountModalOpen, setIsNewAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<any | null>(null);
@@ -39,23 +36,27 @@ export default function AccountsPage() {
 
   // Reconciliation Modal
   const [reconAccount, setReconAccount] = useState<any>(null);
-  const [stmtDate, setStmtDate] = useState(new Date().toISOString().substring(0, 10));
+  const [stmtDate, setStmtDate] = useState(toDateKey(new Date()));
   const [stmtBalanceStr, setStmtBalanceStr] = useState('');
   const [reconResult, setReconResult] = useState<any>(null);
 
   const fetchAccounts = () => {
-    setLoading(true);
     Promise.all([
-      fetch('/api/accounts').then(r => r.json()),
+      fetch('/api/accounts').then(async r => {
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        return d;
+      }),
       fetch('/api/loans').then(r => r.json()).catch(() => ({ loans: [] })),
     ])
       .then(([dAccounts, dLoans]) => {
         setAccounts(dAccounts.accounts || []);
         setLoans(dLoans.loans || []);
-        setLoading(false);
+        setStatus('ready');
       })
-      .catch(() => {
-        setLoading(false);
+      .catch(err => {
+        console.error(err);
+        setStatus(current => (current === 'ready' ? current : 'failed'));
       });
   };
 
@@ -79,7 +80,7 @@ export default function AccountsPage() {
         body: JSON.stringify({ action: 'set_default', accountId: accId }),
       });
       if (!res.ok) throw new Error();
-      showToast(`"${accName}" set as default account`);
+      showToast(`${accName} is now the default account`);
       triggerRefresh();
     } catch {
       showToast('Failed to set default account', 'error');
@@ -90,10 +91,6 @@ export default function AccountsPage() {
     }
   };
 
-  const handleDeleteAccount = (id: string, name: string) => {
-    setAccountToDelete({ id, name });
-  };
-
   const confirmDeleteAccount = async () => {
     if (!accountToDelete) return;
     setDeletingAccount(true);
@@ -101,7 +98,7 @@ export default function AccountsPage() {
     try {
       const res = await fetch(`/api/accounts?id=${accountToDelete.id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error();
-      showToast(`Account "${accountToDelete.name}" deleted`);
+      showToast(`${accountToDelete.name} deleted`);
       triggerRefresh();
     } catch {
       showToast('Failed to delete account', 'error');
@@ -150,540 +147,166 @@ export default function AccountsPage() {
     .reduce((sum, l) => sum + (l.outstanding_principal || 0), 0);
   const totalDebtOverall = totalAccountDebt + unattachedLoanDebt;
 
+  if (status === 'loading') return <PageSkeleton label="Loading accounts" />;
+  if (status === 'failed') return <LoadFailed what="Your accounts" />;
+
+  const totalAssets = assets.reduce((sum, a) => sum + (a.current_balance || 0), 0);
+  const loanPrincipal = loans.reduce((sum, l) => sum + (l.outstanding_principal || 0), 0);
+  const groups = [
+    { title: 'Cash and bank', items: assets.filter(a => a.type !== 'investment') },
+    { title: 'Investments', items: assets.filter(a => a.type === 'investment') },
+  ].filter(group => group.items.length > 0);
+
+  const addAccount = () => {
+    setEditingAccount(null);
+    setIsNewAccountModalOpen(true);
+  };
+
+  const menu = (account: any) => (
+    <RowMenu
+      label={`More for ${account.name}`}
+      items={[
+        { label: 'Add expense', icon: Minus, onSelect: () => openTransactionModal('expense', account.id) },
+        ...(account.isLiability ? [] : [
+          { label: 'Add income', icon: Plus, onSelect: () => openTransactionModal('income', account.id) },
+          {
+            label: 'Check against statement', icon: Scale, onSelect: () => {
+              setReconAccount(account);
+              setStmtBalanceStr('');
+              setReconResult(null);
+            },
+          },
+        ]),
+        ...(account.is_default ? [] : [{ label: 'Make default', icon: Star, disabled: settingDefaultId === account.id, onSelect: () => handleSetDefault(account.id, account.name) }]),
+        { label: 'Edit', icon: Pencil, onSelect: () => { setEditingAccount(account); setIsNewAccountModalOpen(true); } },
+        { label: 'Delete', icon: Trash2, danger: true, onSelect: () => setAccountToDelete({ id: account.id, name: account.name }) },
+      ]}
+    />
+  );
+
+  const name = (account: any, details: string[]) => (
+    <div className="row-main">
+      <div className="cluster" style={{ gap: '0.125rem 0.5rem' }}>
+        <span className="row-title">{account.name}</span>
+        {Boolean(account.is_default) && <span className="badge">Default</span>}
+      </div>
+      <div className="row-meta">{details.filter(Boolean).join(', ')}</div>
+    </div>
+  );
+
+  const add = <button type="button" className="btn-primary" onClick={addAccount}><Plus size={16} aria-hidden /> Add account</button>;
+
   return (
     <>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
-        {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-          <div>
-            <h1 style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em' }}>Financial Accounts</h1>
-            <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-              Manage bank accounts, physical cash, investments, and credit cards.
-            </p>
-          </div>
+      <PageHeader title="Accounts" description="Bank accounts, cash, investments and cards, each with its own balance.">{accounts.length > 0 && add}</PageHeader>
 
-          <button
-            className="btn-primary"
-            onClick={() => {
-              setEditingAccount(null);
-              setIsNewAccountModalOpen(true);
-            }}
-          >
-            <Plus size={16} /> New Account
-          </button>
-        </div>
+      {accounts.length === 0 && loans.length === 0 ? (
+        <Panel flush>
+          <EmptyState title="Add your first account" action={add}>
+            Start with the bank account you use most. Give it today’s balance and every transaction moves it from there.
+          </EmptyState>
+        </Panel>
+      ) : (
+        <div className="stack stack-lg">
+          <Figures>
+            <Figure label="You own"><MoneyDisplay amount={totalAssets} whole /></Figure>
+            <Figure label="You owe"><MoneyDisplay amount={totalDebtOverall} whole /></Figure>
+            <Figure label="Difference"><MoneyDisplay amount={totalAssets - totalDebtOverall} whole tone={totalAssets < totalDebtOverall ? 'gain' : 'none'} /></Figure>
+          </Figures>
 
-        {/* Assets Section */}
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-            <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>Assets</h2>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              ({assets.length} accounts • Total: ₹
-              {Math.round(
-                assets.reduce((sum, a) => sum + (a.current_balance || 0), 0) / 100
-              ).toLocaleString('en-IN')}
-              )
-            </span>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
-            {assets.map(acc => {
-              const isDefault = Boolean(acc.is_default);
-
-              return (
-                <div
-                  key={acc.id}
-                  className="card card-interactive"
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.875rem',
-                    border: isDefault ? '1px solid rgba(245, 158, 11, 0.4)' : undefined,
-                    position: 'relative',
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <div
-                        style={{
-                          width: '40px',
-                          height: '40px',
-                          borderRadius: 'var(--radius-md)',
-                          backgroundColor: `${acc.color || 'var(--brand-primary)'}20`,
-                          color: acc.color || 'var(--brand-primary)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {acc.type === 'investment' ? (
-                          <TrendingUp size={20} />
-                        ) : acc.type === 'cash' ? (
-                          <Wallet size={20} />
-                        ) : (
-                          <Landmark size={20} />
-                        )}
-                      </div>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>{acc.name}</span>
-                          {isDefault && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                fontSize: '0.6875rem',
-                                fontWeight: 600,
-                                padding: '2px 7px',
-                                borderRadius: '12px',
-                                backgroundColor: 'rgba(245, 158, 11, 0.15)',
-                                color: '#F59E0B',
-                                border: '1px solid rgba(245, 158, 11, 0.3)',
-                              }}
-                            >
-                              <Star size={10} fill="#F59E0B" /> Default
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                          {acc.institution || acc.type} • {acc.currency || 'INR'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <button
-                        className="btn-ghost"
-                        onClick={() => {
-                          setReconAccount(acc);
-                          setStmtBalanceStr('');
-                          setReconResult(null);
-                        }}
-                        title="Reconcile with bank statement"
-                        style={{ fontSize: '0.75rem', padding: '0.3rem 0.5rem' }}
-                      >
-                        <Scale size={14} /> Reconcile
-                      </button>
-
-                      <button
-                        className="btn-icon"
-                        onClick={() => {
-                          setEditingAccount(acc);
-                          setIsNewAccountModalOpen(true);
-                        }}
-                        title="Edit / rename account"
-                        style={{ color: 'var(--text-muted)', width: '28px', height: '28px' }}
-                      >
-                        <Pencil size={13} />
-                      </button>
-
-                      <button
-                        className="btn-icon"
-                        onClick={() => handleDeleteAccount(acc.id, acc.name)}
-                        title="Delete account"
-                        style={{ color: 'var(--text-muted)', width: '28px', height: '28px' }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.2rem' }}>Current Balance</div>
-                    <MoneyDisplay amount={acc.current_balance} size="xl" weight="bold" />
-                  </div>
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      borderTop: '1px solid var(--border-default)',
-                      paddingTop: '0.75rem',
-                    }}
-                  >
-                    <div>
-                      {!isDefault && (
-                        <button
-                          onClick={() => handleSetDefault(acc.id, acc.name)}
-                          disabled={settingDefaultId === acc.id}
-                          style={{
-                            fontSize: '0.725rem',
-                            color: 'var(--text-muted)',
-                            background: 'none',
-                            border: 'none',
-                            cursor: settingDefaultId === acc.id ? 'not-allowed' : 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '2px 4px',
-                            borderRadius: 'var(--radius-sm)',
-                            opacity: settingDefaultId === acc.id ? 0.7 : 1,
-                          }}
-                          title="Set as default transaction account"
-                        >
-                          {settingDefaultId === acc.id ? (
-                            <>
-                              <Loader2 size={12} className="animate-spin" /> Setting...
-                            </>
-                          ) : (
-                            <>
-                              <Star size={12} /> Set as default
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                      <button
-                        className="btn-secondary"
-                        onClick={() => openTransactionModal('expense', acc.id)}
-                        style={{ fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
-                      >
-                        + Expense
-                      </button>
-                      <button
-                        className="btn-secondary"
-                        onClick={() => openTransactionModal('income', acc.id)}
-                        style={{ fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
-                      >
-                        + Income
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Liabilities & Credit Cards Section */}
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-            <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>Liabilities & Credit Cards</h2>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              ({liabilities.length} accounts • Total Debt: ₹
-              {Math.round(totalDebtOverall / 100).toLocaleString('en-IN')}
-              )
-            </span>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
-            {liabilities.map(card => {
-              const isCard = card.type === 'credit_card';
-              const isDefault = Boolean(card.is_default);
-              const utilColor =
-                card.utilizationRate > 70
-                  ? 'var(--color-expense)'
-                  : card.utilizationRate > 30
-                  ? 'var(--color-warning)'
-                  : 'var(--color-income)';
-
-              return (
-                <div
-                  key={card.id}
-                  className="card card-interactive"
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.875rem',
-                    border: isDefault ? '1px solid rgba(245, 158, 11, 0.4)' : undefined,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <div
-                        style={{
-                          width: '40px',
-                          height: '40px',
-                          borderRadius: 'var(--radius-md)',
-                          backgroundColor: `${card.color || 'var(--color-liability)'}20`,
-                          color: card.color || 'var(--color-liability)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <CreditCard size={20} />
-                      </div>
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>{card.name}</span>
-                          {isDefault && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                fontSize: '0.6875rem',
-                                fontWeight: 600,
-                                padding: '2px 7px',
-                                borderRadius: '12px',
-                                backgroundColor: 'rgba(245, 158, 11, 0.15)',
-                                color: '#F59E0B',
-                                border: '1px solid rgba(245, 158, 11, 0.3)',
-                              }}
-                            >
-                              <Star size={10} fill="#F59E0B" /> Default
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                          {card.institution || card.type}
-                          {card.due_date_day && ` • Due on day ${card.due_date_day}`}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <button
-                        className="btn-ghost"
-                        onClick={() => openTransactionModal('transfer', undefined)}
-                        title="Pay credit card bill"
-                        style={{ fontSize: '0.75rem', color: 'var(--brand-primary)', fontWeight: 600 }}
-                      >
-                        Pay Card
-                      </button>
-
-                      <button
-                        className="btn-icon"
-                        onClick={() => {
-                          setEditingAccount(card);
-                          setIsNewAccountModalOpen(true);
-                        }}
-                        title="Edit / rename account"
-                        style={{ color: 'var(--text-muted)', width: '28px', height: '28px' }}
-                      >
-                        <Pencil size={13} />
-                      </button>
-
-                      <button
-                        className="btn-icon"
-                        onClick={() => handleDeleteAccount(card.id, card.name)}
-                        title="Delete account"
-                        style={{ color: 'var(--text-muted)', width: '28px', height: '28px' }}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.2rem' }}>Outstanding Due</div>
-                      <MoneyDisplay amount={card.totalDebt ?? card.current_balance} size="xl" weight="bold" colored />
-                      {card.emiOutstanding > 0 && (
-                        <div style={{ fontSize: '0.725rem', color: '#a855f7', marginTop: '0.25rem', fontWeight: 500 }}>
-                          Includes ₹{Math.round(card.emiOutstanding / 100).toLocaleString('en-IN')} active EMI
-                        </div>
-                      )}
-                    </div>
-                    {isCard && card.credit_limit > 0 && (
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Available Limit</div>
-                        <div style={{ fontSize: '0.9rem', fontWeight: 600 }}>
-                          ₹{Math.round(card.availableCredit / 100).toLocaleString('en-IN')}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Utilization % Bar */}
-                  {isCard && card.credit_limit > 0 && (
-                    <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '0.25rem' }}>
-                        <span>Credit Utilization</span>
-                        <span style={{ fontWeight: 600, color: utilColor }}>{card.utilizationRate}%</span>
-                      </div>
-                      <div className="progress-bar-bg">
-                        <div
-                          className="progress-bar-fill"
-                          style={{
-                            width: `${card.utilizationRate}%`,
-                            backgroundColor: utilColor,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      borderTop: '1px solid var(--border-default)',
-                      paddingTop: '0.75rem',
-                    }}
-                  >
-                    <div>
-                      {!isDefault && (
-                        <button
-                          onClick={() => handleSetDefault(card.id, card.name)}
-                          disabled={settingDefaultId === card.id}
-                          style={{
-                            fontSize: '0.725rem',
-                            color: 'var(--text-muted)',
-                            backgroundColor: 'transparent',
-                            border: 'none',
-                            cursor: settingDefaultId === card.id ? 'not-allowed' : 'pointer',
-                            padding: '2px 4px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            opacity: settingDefaultId === card.id ? 0.7 : 1,
-                          }}
-                          title="Set as default transaction account"
-                        >
-                          {settingDefaultId === card.id ? (
-                            <>
-                              <Loader2 size={12} className="animate-spin" /> Setting...
-                            </>
-                          ) : (
-                            <>
-                              <Star size={12} /> Set as default
-                            </>
-                          )}
-                        </button>
-                      )}
-                    </div>
-
-                    <button
-                      className="btn-secondary"
-                      onClick={() => openTransactionModal('expense', card.id)}
-                      style={{ fontSize: '0.75rem', padding: '0.3rem 0.6rem' }}
-                    >
-                      + Record Card Expense
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {loans.length > 0 && (
-            <div
-              className="card"
-              style={{
-                marginTop: '1rem',
-                padding: '0.875rem 1.25rem',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: '0.75rem',
-                backgroundColor: 'rgba(168, 85, 247, 0.05)',
-                border: '1px solid rgba(168, 85, 247, 0.2)',
-              }}
-            >
-              <div>
-                <div style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-primary)' }}>
-                  Active Purchase EMIs & Bank Loans ({loans.length})
-                </div>
-                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  Total outstanding principal of ₹
-                  {Math.round(
-                    loans.reduce((s, l) => s + (l.outstanding_principal || 0), 0) / 100
-                  ).toLocaleString('en-IN')}{' '}
-                  tracked across repayment schedules.
-                </div>
+          {groups.map(group => (
+            <section key={group.title}>
+              <div className="spread section-head">
+                <h2>{group.title}</h2>
+                <MoneyDisplay amount={group.items.reduce((sum, a) => sum + (a.current_balance || 0), 0)} whole className="strong" />
               </div>
-              <a
-                href="/loans"
-                className="btn-secondary"
-                style={{ fontSize: '0.8rem', padding: '0.4rem 0.85rem' }}
-              >
-                Manage in Loans & EMIs →
-              </a>
-            </div>
+              <div className="account-cards">
+                {group.items.map(account => (
+                  <div key={account.id} className="account-card" style={account.color ? ({ '--dot': account.color } as React.CSSProperties) : undefined}>
+                    <div className="spread" style={{ alignItems: 'flex-start' }}>
+                      {name(account, [account.institution, typeLabel(account.type), account.currency && account.currency !== 'INR' ? account.currency : ''])}
+                      {menu(account)}
+                    </div>
+                    <div className="account-balance"><RollContext value={true}><MoneyDisplay amount={account.current_balance} currency={account.currency} /></RollContext></div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+
+          {(liabilities.length > 0 || loans.length > 0) && (
+            <Panel title="Cards and loans" flush action={<MoneyDisplay amount={totalDebtOverall} whole className="strong" />}>
+              <div className="rows">
+                {liabilities.map(card => {
+                  const hasLimit = card.type === 'credit_card' && card.credit_limit > 0;
+                  const used = card.utilizationRate;
+                  return (
+                    <div key={card.id} className="row" style={{ flexWrap: 'wrap' }}>
+                      <Dot color={card.color} />
+                      {name(card, [
+                        card.institution,
+                        card.due_date_day ? `due on day ${card.due_date_day}` : '',
+                        card.emiOutstanding > 0 ? `includes ${formatWhole(card.emiOutstanding)} in EMIs` : '',
+                      ])}
+                      {hasLimit && (
+                        <div className="card-limit">
+                          <Meter percent={used} tone={used > 70 ? 'danger' : used > 30 ? 'warning' : 'default'} label={`${card.name}, credit used`} />
+                          <div className="row-meta num" style={{ marginTop: '0.25rem' }}>{used}% used, {formatWhole(card.availableCredit)} left</div>
+                        </div>
+                      )}
+                      <MoneyDisplay amount={card.totalDebt ?? card.current_balance} currency={card.currency} className="strong" />
+                      <button type="button" className="btn-secondary btn-sm only-wide" onClick={() => openTransactionModal('transfer', undefined)}>Pay</button>
+                      {menu(card)}
+                    </div>
+                  );
+                })}
+                {loans.length > 0 && (
+                  <Link href="/loans" className="row">
+                    <Dot />
+                    <span className="row-main">
+                      <span className="row-title" style={{ display: 'block' }}>{loans.length === 1 ? loans[0].name : `${loans.length} loans and EMIs`}</span>
+                      <span className="row-meta">Principal left to repay. Open for the schedule.</span>
+                    </span>
+                    <MoneyDisplay amount={loanPrincipal} className="strong" />
+                  </Link>
+                )}
+              </div>
+            </Panel>
           )}
         </div>
+      )}
 
-        {/* Reconciliation Modal */}
-        {reconAccount && (
-          <div className="modal-overlay" onClick={() => setReconAccount(null)}>
-            <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '480px', padding: '1.5rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-                <div>
-                  <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>Reconcile {reconAccount.name}</h2>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                    Recorded Balance: ₹{Math.round(reconAccount.current_balance / 100).toLocaleString('en-IN')}
-                  </div>
-                </div>
-                <button className="btn-icon" onClick={() => setReconAccount(null)}>
-                  <X size={18} />
-                </button>
-              </div>
-
-              <form onSubmit={handleReconcileSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                <div className="form-group">
-                  <label className="form-label">STATEMENT DATE</label>
-                  <ModernDatePicker
-                    value={stmtDate}
-                    onChange={setStmtDate}
-                    placeholder="Select statement date"
-                    required
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">BANK STATEMENT ENDING BALANCE (₹)</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    placeholder="e.g. 84,530.00"
-                    className="form-input"
-                    value={stmtBalanceStr}
-                    onChange={e => setStmtBalanceStr(formatIndianNumberString(e.target.value))}
-                  />
-                </div>
-
-                {reconResult && (
-                  <div
-                    style={{
-                      padding: '0.75rem',
-                      borderRadius: 'var(--radius-md)',
-                      backgroundColor: reconResult.status === 'balanced' ? 'var(--color-income-subtle)' : 'var(--color-warning-subtle)',
-                      border: `1px solid ${reconResult.status === 'balanced' ? 'var(--color-income)' : 'var(--color-warning)'}`,
-                    }}
-                  >
-                    <div style={{ fontWeight: 600, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                      {reconResult.status === 'balanced' ? (
-                        <CheckCircle2 size={16} color="var(--color-income)" />
-                      ) : (
-                        <AlertCircle size={16} color="var(--color-warning)" />
-                      )}
-                      {reconResult.status === 'balanced' ? 'Balanced! No Discrepancy.' : 'Discrepancy Detected'}
-                    </div>
-                    {reconResult.difference !== 0 && (
-                      <div style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                        Discrepancy: ₹{Math.round(Math.abs(reconResult.difference) / 100).toLocaleString('en-IN')}{' '}
-                        ({reconResult.difference > 0 ? 'Recorded is higher' : 'Statement is higher'})
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
-                  <button type="button" className="btn-secondary" onClick={() => setReconAccount(null)}>
-                    Close
-                  </button>
-                  <button type="submit" className="btn-primary">
-                    Check & Save Reconciliation
-                  </button>
-                </div>
-              </form>
+      {reconAccount && (
+        <Modal
+          title={`Check ${reconAccount.name}`}
+          description={<>Balance recorded here: <MoneyDisplay amount={reconAccount.current_balance} currency={reconAccount.currency} /></>}
+          onClose={() => setReconAccount(null)}
+          onSubmit={handleReconcileSubmit}
+          footer={
+            <>
+              <button type="button" className="btn-secondary" onClick={() => setReconAccount(null)}>Close</button>
+              <button type="submit" className="btn-primary">Compare</button>
+            </>
+          }
+        >
+          <div className="form">
+            <div className="form-row">
+              <Field label="Statement date"><ModernDatePicker value={stmtDate} onChange={setStmtDate} required /></Field>
+              <Field label="Closing balance"><MoneyInput required autoFocus placeholder="84,530.00" value={stmtBalanceStr} onValue={setStmtBalanceStr} /></Field>
             </div>
+            {reconResult && (reconResult.status === 'balanced' ? (
+              <Notice tone="success" role="status" title="The balances match" />
+            ) : (
+              <Notice tone="warning" role="status" title="The balances differ">
+                {reconResult.difference > 0 ? 'Bagstack is higher by ' : 'The statement is higher by '}
+                <MoneyDisplay amount={Math.abs(reconResult.difference)} className="strong" />.
+                Look for a missing, doubled or mistyped transaction before this date.
+              </Notice>
+            ))}
           </div>
-        )}
-      </div>
+        </Modal>
+      )}
 
-      {/* Dedicated Bank and Credit Account Creation Modal */}
       <BankAndCreditAccountModal
         isOpen={isNewAccountModalOpen}
         onClose={() => {
@@ -695,12 +318,10 @@ export default function AccountsPage() {
 
       <ConfirmDialog
         isOpen={Boolean(accountToDelete)}
-        title="Delete Account"
-        message={`Are you sure you want to delete account "${accountToDelete?.name}"?`}
-        details="All ledger transactions and history recorded under this account will also be permanently removed. This action cannot be undone."
-        confirmText="Delete Account"
-        cancelText="Keep Account"
-        variant="danger"
+        title={`Delete ${accountToDelete?.name}?`}
+        message="Every transaction recorded in this account is deleted with it."
+        details="This can’t be undone."
+        confirmText="Delete account"
         isLoading={deletingAccount}
         onConfirm={confirmDeleteAccount}
         onCancel={() => setAccountToDelete(null)}

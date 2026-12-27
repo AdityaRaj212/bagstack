@@ -1,16 +1,22 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { MoneyDisplay } from '@/components/MoneyDisplay';
-import { Plus, PieChart, AlertTriangle, CheckCircle2, Trash2, X } from 'lucide-react';
-import { formatIndianNumberString, parseIndianNumber } from '@/lib/amount-evaluator';
+import { CategoryIcon } from '@/components/CategoryIcon';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { EmptyState, Field, Figure, Figures, LoadFailed, Meter, Modal, MoneyInput, PageHeader, PageSkeleton, Panel } from '@/components/ui';
+import { formatMonthYear, toMonthKey } from '@/lib/date';
+import { formatWhole } from '@/lib/money';
+import { parseIndianNumber } from '@/lib/amount-evaluator';
 
 export default function BudgetsPage() {
   const { showToast, refreshKey, triggerRefresh, startAsyncOp, stopAsyncOp, openCategoryModal } = useApp();
   const [budgets, setBudgets] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [toDelete, setToDelete] = useState<any>(null);
 
   // New Budget Modal
   const [isOpen, setIsOpen] = useState(false);
@@ -19,12 +25,16 @@ export default function BudgetsPage() {
   const [rollover, setRollover] = useState(false);
 
   useEffect(() => {
-    setLoading(true);
     fetch('/api/budgets')
-      .then(r => r.json())
-      .then(d => {
+      .then(async r => {
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
         setBudgets(d.budgets || []);
-        setLoading(false);
+        setStatus('ready');
+      })
+      .catch(err => {
+        console.error(err);
+        setStatus(current => (current === 'ready' ? current : 'failed'));
       });
 
     fetch('/api/categories')
@@ -58,7 +68,7 @@ export default function BudgetsPage() {
       });
       if (!res.ok) throw new Error('Failed to create budget');
 
-      showToast('Budget created successfully!');
+      showToast('Budget saved');
       setIsOpen(false);
       setAmountStr('');
       triggerRefresh();
@@ -71,7 +81,8 @@ export default function BudgetsPage() {
 
   const handleDelete = async (id: string) => {
     try {
-      await fetch(`/api/budgets?id=${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/budgets?id=${id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error();
       showToast('Budget removed');
       triggerRefresh();
     } catch {
@@ -83,199 +94,138 @@ export default function BudgetsPage() {
   const totalSpent = budgets.reduce((sum, b) => sum + b.spent, 0);
   const totalRemaining = totalBudgeted - totalSpent;
 
+  if (status === 'loading') return <PageSkeleton label="Loading budgets" />;
+  if (status === 'failed') return <LoadFailed what="Your budgets" />;
+
+  const now = new Date();
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const daysLeft = daysInMonth - now.getDate() + 1;
+  // How much of the month has gone, to compare with how much of the budget has
+  const elapsed = Math.round((now.getDate() * 100) / daysInMonth);
+  // Over the limit first, then the fullest
+  const sorted = [...budgets].sort((a, b) => b.percentUsed - a.percentUsed);
+
+  const add = <button type="button" className="btn-primary" onClick={() => setIsOpen(true)}><Plus size={16} aria-hidden /> Add budget</button>;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em' }}>Budgets</h1>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-            Track categorical spending limits, overspending alerts, and rollover reserves.
-          </p>
-        </div>
+    <>
+      <PageHeader title="Budgets" description={`${formatMonthYear(toMonthKey(now))}, ${daysLeft === 1 ? 'last day' : `${daysLeft} days left`}`}>
+        <button type="button" className="btn-secondary" onClick={() => openCategoryModal('expense')}>Add category</button>
+        {budgets.length > 0 && add}
+      </PageHeader>
 
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <button className="btn-secondary" onClick={() => openCategoryModal('expense')}>
-            <Plus size={15} /> Add Category
-          </button>
-          <button className="btn-primary" onClick={() => setIsOpen(true)}>
-            <Plus size={16} /> Create Budget
-          </button>
-        </div>
-      </div>
+      {budgets.length === 0 ? (
+        <Panel flush>
+          <EmptyState title="No budgets yet" action={add}>
+            Pick a category you want to keep an eye on and give it a monthly limit. You will see what is left and how much a day that allows.
+          </EmptyState>
+        </Panel>
+      ) : (
+        <div className="stack">
+          <Figures>
+            <Figure label="Budgeted"><MoneyDisplay amount={totalBudgeted} whole /></Figure>
+            <Figure label="Spent"><MoneyDisplay amount={totalSpent} whole /></Figure>
+            <Figure label={totalRemaining < 0 ? 'Over' : 'Left'}><span className={totalRemaining < 0 ? 'negative' : ''}>{formatWhole(Math.abs(totalRemaining))}</span></Figure>
+          </Figures>
 
-      {/* Summary Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
-        <div className="card">
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.25rem' }}>TOTAL BUDGETED</div>
-          <MoneyDisplay amount={totalBudgeted} size="xl" weight="bold" />
-        </div>
-        <div className="card">
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.25rem' }}>TOTAL SPENT</div>
-          <MoneyDisplay amount={totalSpent} size="xl" weight="bold" colored />
-        </div>
-        <div className="card">
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.25rem' }}>TOTAL REMAINING</div>
-          <MoneyDisplay amount={totalRemaining} size="xl" weight="bold" colored showSign />
-        </div>
-      </div>
-
-      {/* Budget Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
-        {budgets.map(b => {
-          const isOver = b.isOverspent;
-          const statusColor = isOver ? 'var(--color-expense)' : b.percentUsed > 80 ? 'var(--color-warning)' : 'var(--color-income)';
-
-          return (
-            <div key={b.id} className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <div>
-                  <div style={{ fontWeight: 600, fontSize: '1rem' }}>{b.category_name}</div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                    {b.rollover ? 'Rollover enabled' : 'Monthly reset'}
+          <Panel title="By category" flush action={<span className="legend"><span><span className="today-key" aria-hidden /> Today</span></span>}>
+            <div className="rows">
+              {sorted.map(budget => {
+                const over = budget.isOverspent;
+                const ahead = !over && budget.percentUsed > elapsed;
+                return (
+                  <div key={budget.id} className="row budget-row">
+                    <CategoryIcon icon={budget.category_icon} color={budget.category_color} size={44} />
+                    <div className="row-main">
+                      <div className="spread" style={{ alignItems: 'baseline' }}>
+                        <span className="cluster" style={{ minWidth: 0 }}>
+                          <span className="row-title">{budget.category_name}</span>
+                          {Boolean(budget.rollover) && <span className="badge">Rolls over</span>}
+                        </span>
+                        <span className={`num strong ${over ? 'negative' : ''}`}>{formatWhole(Math.abs(budget.remaining))} {over ? 'over' : 'left'}</span>
+                      </div>
+                      <div style={{ margin: '0.5rem 0 0.375rem' }}>
+                        <Meter percent={budget.percentUsed} marker={elapsed} tone={over ? 'danger' : ahead ? 'warning' : 'default'} label={`${budget.category_name} budget used`} />
+                      </div>
+                      <div className="row-meta spread" style={{ flexWrap: 'wrap', gap: '0 1rem' }}>
+                        <span className="num">{formatWhole(budget.spent)} of {formatWhole(budget.amount)}, {budget.percentUsed}%</span>
+                        <span className="num">
+                          {over ? 'Limit passed'
+                            : ahead ? <>Ahead of pace. {formatWhole(Math.floor(budget.remaining / daysLeft))} a day keeps to it</>
+                            : <>{formatWhole(Math.floor(budget.remaining / daysLeft))} a day to spend</>}
+                        </span>
+                      </div>
+                    </div>
+                    <button type="button" className="btn-icon" onClick={() => setToDelete(budget)} aria-label={`Delete the ${budget.category_name} budget`} title="Delete budget">
+                      <Trash2 size={15} />
+                    </button>
                   </div>
-                </div>
-                <button
-                  className="btn-icon"
-                  onClick={() => handleDelete(b.id)}
-                  style={{ color: 'var(--text-muted)' }}
-                  title="Delete budget"
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
-
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '0.4rem' }}>
-                  <span style={{ fontSize: '0.875rem', fontWeight: 600 }}>
-                    ₹{Math.round(b.spent / 100).toLocaleString('en-IN')}
-                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 400 }}>
-                      {' '}
-                      / ₹{Math.round(b.amount / 100).toLocaleString('en-IN')}
-                    </span>
-                  </span>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: statusColor }}>
-                    {b.percentUsed}%
-                  </span>
-                </div>
-
-                <div className="progress-bar-bg">
-                  <div
-                    className="progress-bar-fill"
-                    style={{
-                      width: `${Math.min(100, b.percentUsed)}%`,
-                      backgroundColor: statusColor,
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  fontSize: '0.75rem',
-                  borderTop: '1px solid var(--border-default)',
-                  paddingTop: '0.75rem',
-                }}
-              >
-                <span style={{ color: 'var(--text-muted)' }}>
-                  {isOver ? 'Overspent by' : 'Safe to spend'}
-                </span>
-                <span style={{ fontWeight: 600, color: statusColor }}>
-                  ₹{Math.round(Math.abs(b.remaining) / 100).toLocaleString('en-IN')}
-                </span>
-              </div>
+                );
+              })}
             </div>
-          );
-        })}
-      </div>
-
-      {/* Modal */}
-      {isOpen && (
-        <div className="modal-overlay" onClick={() => setIsOpen(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '440px', padding: '1.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>Set Monthly Budget</h2>
-              <button className="btn-icon" onClick={() => setIsOpen(false)}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', margin: 0 }}>
-                    CATEGORY
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openCategoryModal('expense', undefined, '', false, newCat => {
-                        fetch('/api/categories')
-                          .then(r => r.json())
-                          .then(d => {
-                            const exp = (d.categories || []).filter((c: any) => c.type === 'expense');
-                            setCategories(exp);
-                            if (newCat?.id) setCategoryId(newCat.id);
-                          });
-                      });
-                    }}
-                    style={{ fontSize: '0.75rem', color: 'var(--brand-primary)', fontWeight: 600, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                  >
-                    + Add Category
-                  </button>
-                </div>
-                <select
-                  className="input-field"
-                  value={categoryId}
-                  onChange={e => setCategoryId(e.target.value)}
-                >
-                  {categories.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '0.35rem' }}>
-                  MONTHLY LIMIT (₹)
-                </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  placeholder="e.g. 15,000"
-                  className="input-field"
-                  value={amountStr}
-                  onChange={e => setAmountStr(formatIndianNumberString(e.target.value))}
-                />
-              </div>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem' }}>
-                <input
-                  type="checkbox"
-                  checked={rollover}
-                  onChange={e => setRollover(e.target.checked)}
-                />
-                <span>Enable rollover (carry remaining balance to next month)</span>
-              </label>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary">
-                  Save Budget
-                </button>
-              </div>
-            </form>
-          </div>
+          </Panel>
         </div>
       )}
-    </div>
+
+      {isOpen && (
+        <Modal
+          title="Add budget"
+          size="sm"
+          onClose={() => setIsOpen(false)}
+          onSubmit={handleCreate}
+          footer={
+            <>
+              <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+              <button type="submit" className="btn-primary">Save budget</button>
+            </>
+          }
+        >
+          <div className="form">
+            <Field
+              label="Category"
+              action={
+                <button
+                  type="button"
+                  className="link small"
+                  onClick={() => {
+                    openCategoryModal('expense', undefined, '', false, newCat => {
+                      fetch('/api/categories')
+                        .then(r => r.json())
+                        .then(d => {
+                          setCategories((d.categories || []).filter((c: any) => c.type === 'expense'));
+                          if (newCat?.id) setCategoryId(newCat.id);
+                        });
+                    });
+                  }}
+                >
+                  Add category
+                </button>
+              }
+            >
+              <select className="form-select" value={categoryId} onChange={e => setCategoryId(e.target.value)}>
+                {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Monthly limit"><MoneyInput required autoFocus placeholder="15,000" value={amountStr} onValue={setAmountStr} /></Field>
+            <label className="check">
+              <input type="checkbox" checked={rollover} onChange={e => setRollover(e.target.checked)} />
+              <span>Carry what is left into the next month</span>
+            </label>
+          </div>
+        </Modal>
+      )}
+
+      <ConfirmDialog
+        isOpen={Boolean(toDelete)}
+        title={`Delete the ${toDelete?.category_name} budget?`}
+        message="The limit is removed. The category and its transactions stay."
+        confirmText="Delete budget"
+        onConfirm={async () => {
+          await handleDelete(toDelete.id);
+          setToDelete(null);
+        }}
+        onCancel={() => setToDelete(null)}
+      />
+    </>
   );
 }
