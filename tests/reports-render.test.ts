@@ -7,14 +7,16 @@ vi.mock('../src/context/AppContext', () => ({
   useApp: () => ({ refreshKey: 0 })
 }));
 
-import ReportsPageRaw, { SpeedometerGauge, DailyBar, ExpenseDonutChart } from '../src/app/reports/page';
+import ReportsPageRaw from '../src/app/reports/page';
+import { BarChart, ExpenseDonutChart, axisTicks } from '../src/components/charts';
+import { Meter } from '../src/components/ui';
 
 const ReportsPage = ReportsPageRaw as React.ComponentType<{ initialData?: any; initialForecast?: any }>;
 
 describe('Reports Page Comprehensive Render Tests', () => {
   it('renders initial loading state when no initialData is provided', () => {
     const html = renderToString(React.createElement(ReportsPage));
-    expect(html).toContain('Loading comprehensive analytics and reports');
+    expect(html).toContain('Loading reports');
   });
 
   it('renders loaded dashboard with real user data from staging', () => {
@@ -72,15 +74,17 @@ describe('Reports Page Comprehensive Render Tests', () => {
     };
 
     const html = renderToString(React.createElement(ReportsPage, { initialData: mockData, initialForecast: mockForecast }));
-    expect(html).toContain('Analytics &amp; Reports');
+    expect(html).toContain('<h1>Reports</h1>');
     expect(html).toContain('Shree Krishna Properties');
-    expect(html).toContain('BUDGET UTILIZATION');
+    expect(html).toContain('₹1,68,000'); // what went to that payee
+    expect(html).toContain('of <!-- -->₹82,000'); // the budgets
+    expect(html).toContain('₹15,06,021'); // the 30-day forecast
   });
 
   it('renders error state safely when api returns error', () => {
     const errorData = { error: 'Unauthorized: Authentication required' };
     const html = renderToString(React.createElement(ReportsPage, { initialData: errorData }));
-    expect(html).toContain('Failed to load reports data');
+    expect(html).toContain('Reports didn’t load');
     expect(html).toContain('Unauthorized: Authentication required');
   });
 
@@ -107,7 +111,7 @@ describe('Reports Page Comprehensive Render Tests', () => {
     };
 
     const html = renderToString(React.createElement(ReportsPage, { initialData: mockData }));
-    expect(html).toContain('Budget Health');
+    expect(html).toContain('All budgets used');
     expect(html).toContain('Food');
   });
 
@@ -132,7 +136,7 @@ describe('Reports Page Comprehensive Render Tests', () => {
 
     const html = renderToString(React.createElement(ReportsPage, { initialData: mockData }));
     expect(html).toContain('Groceries');
-    expect(html).toContain('Unknown Payee');
+    expect(html).toContain('Unknown payee');
   });
 
   it('renders safely when comparison has diff but missing metricsA/B (Bug #3 reproduction)', () => {
@@ -159,15 +163,12 @@ describe('Reports Page Comprehensive Render Tests', () => {
     expect(html).toBeDefined();
   });
 
-  it('renders SpeedometerGauge safely with edge cases', () => {
-    // NaN / Infinity / undefined values
-    const html1 = renderToString(React.createElement(SpeedometerGauge, { value: NaN, max: 0, label: 'Test NaN' }));
-    expect(html1).toContain('Test NaN');
-    expect(html1).toContain('0<!-- -->%');
-
-    const html2 = renderToString(React.createElement(SpeedometerGauge, { value: 75, max: 100, label: 'Healthy', sublabel: 'Doing great' }));
-    expect(html2).toContain('75<!-- -->%');
-    expect(html2).toContain('Doing great');
+  it('draws a meter from any number it is given', () => {
+    const width = (percent: number) => renderToString(React.createElement(Meter, { percent, label: 'Budget used' }));
+    expect(width(NaN)).toContain('width:0%');
+    expect(width(75)).toContain('width:75%');
+    expect(width(340)).toContain('width:100%');
+    expect(width(75)).toContain('Budget used');
   });
 
   it('renders ExpenseDonutChart safely with empty, null, or hovered slice', () => {
@@ -193,15 +194,27 @@ describe('Reports Page Comprehensive Render Tests', () => {
     expect(chartHtml).toContain('Rent');
   });
 
-  it('renders DailyBar safely with 0 and spike spends', () => {
-    const html = renderToString(React.createElement(DailyBar, {
-      day: 1,
-      date: '2026-10-01',
-      spent: 1000000,
-      cumulative: 2000000,
-      maxSpend: 1000000,
-      avgSpend: 200000,
+  it('draws bars on a scale that holds the largest one, with missing amounts as zero', () => {
+    const html = renderToString(React.createElement(BarChart, {
+      label: 'Spending by day',
+      series: [{ name: 'Spent', color: 'var(--chart-1)' }],
+      points: [
+        { key: '1', label: '1', title: '1 Oct 2026', values: [0] },
+        { key: '2', label: '2', title: '2 Oct 2026', values: [1000000] },
+        { key: '3', label: '3', title: '3 Oct 2026', values: [NaN] },
+      ],
     }));
-    expect(html).toContain('linear-gradient');
+    expect(html).toContain('Spending by day');
+    expect(html).not.toContain('NaN');
+  });
+
+  it('spaces the axis in round steps from zero', () => {
+    expect(axisTicks(1000000)).toEqual([0, 500000, 1000000]);
+    expect(axisTicks(0)[0]).toBe(0);
+    for (const max of [0, NaN, 1, 99, 123456, 987654321]) {
+      const ticks = axisTicks(max);
+      expect(ticks[ticks.length - 1]).toBeGreaterThanOrEqual(Number.isFinite(max) ? max : 0);
+      expect(ticks.length).toBeLessThanOrEqual(5);
+    }
   });
 });

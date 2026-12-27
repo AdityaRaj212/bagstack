@@ -2,11 +2,12 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '@/context/AppContext';
-import { toMinorUnits } from '@/lib/money';
-import { X, Plus, Minus, Calculator, Trash2, AlertCircle, Calendar, Tag as TagIcon, Settings2, Check, Search, ChevronDown } from 'lucide-react';
+import { formatMoney, toMinorUnits } from '@/lib/money';
+import { Check, ChevronDown, Loader2, Plus, Trash2, X } from 'lucide-react';
 import { PayeeTagManagerModal } from './PayeeTagManagerModal';
 import { ModernDatePicker } from './ModernDatePicker';
-import { formatDateDMY } from '@/lib/date';
+import { Dot, Field, Modal, Notice, Popover, Segmented } from './ui';
+import { formatDateDMY, toDateKey } from '@/lib/date';
 
 interface Account {
   id: string;
@@ -45,6 +46,67 @@ import { evaluateAmountInput, formatIndianNumberString, AmountEvaluation } from 
 export { evaluateAmountInput, formatIndianNumberString };
 export type { AmountEvaluation };
 
+interface ListOption {
+  key: string;
+  label: React.ReactNode;
+  detail?: React.ReactNode;
+  color?: string;
+  indent?: boolean;
+  /** Makes a new entry instead of picking one. */
+  isNew?: boolean;
+  selected?: boolean;
+  pick: () => void;
+}
+
+/** The suggestions under a search field. The field keeps the focus and moves `active` with the arrow keys. */
+const OptionList: React.FC<{
+  id: string;
+  label: string;
+  anchor: React.RefObject<HTMLElement | null>;
+  options: ListOption[];
+  active: number;
+  onActive: (index: number) => void;
+  onClose: () => void;
+  empty: React.ReactNode;
+  footer?: React.ReactNode;
+}> = ({ id, label, anchor, options, active, onActive, onClose, empty, footer }) => {
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+  return (
+    <Popover anchor={anchor} onClose={onClose} matchWidth>
+      <div ref={list} id={id} role="listbox" aria-label={label} className="option-list">
+        {options.length === 0 && <div className="small muted" style={{ padding: '0.5rem 0.625rem' }}>{empty}</div>}
+        {options.map((option, index) => (
+          <div
+            key={option.key}
+            id={`${id}-${index}`}
+            role="option"
+            aria-selected={Boolean(option.selected)}
+            className={`combobox-item ${index === active ? 'active' : ''}`}
+            style={option.indent ? { paddingLeft: '1.5rem' } : undefined}
+            onMouseEnter={() => onActive(index)}
+            // Before the field loses the focus
+            onMouseDown={event => { event.preventDefault(); option.pick(); }}
+          >
+            {option.isNew ? <Plus size={14} aria-hidden /> : option.color !== undefined && <Dot color={option.color} />}
+            <span className="truncate" style={{ flex: 1 }}>{option.label}</span>
+            {option.detail && <span className="small muted num">{option.detail}</span>}
+            {option.selected && <Check size={14} aria-hidden />}
+          </div>
+        ))}
+      </div>
+      {footer}
+    </Popover>
+  );
+};
+
+const UNSAVED_SPLITS = () => [
+  { categoryId: '', amountStr: '', notes: '' },
+  { categoryId: '', amountStr: '', notes: '' },
+];
+
 export const TransactionModal = () => {
   const {
     isTransactionModalOpen,
@@ -55,6 +117,7 @@ export const TransactionModal = () => {
     triggerRefresh,
     editingTransaction,
     openCategoryModal,
+    isCategoryModalOpen,
   } = useApp();
 
   const [type, setType] = useState<'expense' | 'income' | 'transfer'>(transactionModalType);
@@ -63,7 +126,7 @@ export const TransactionModal = () => {
   const [destinationAccountId, setDestinationAccountId] = useState('');
   const [merchantName, setMerchantName] = useState('');
   const [categoryId, setCategoryId] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().substring(0, 10));
+  const [date, setDate] = useState(toDateKey(new Date()));
   const [notes, setNotes] = useState('');
 
   // Merchants & Tags
@@ -78,10 +141,7 @@ export const TransactionModal = () => {
 
   // Splits
   const [showSplits, setShowSplits] = useState(false);
-  const [splits, setSplits] = useState<Array<{ categoryId: string; amountStr: string; notes: string }>>([
-    { categoryId: '', amountStr: '', notes: '' },
-    { categoryId: '', amountStr: '', notes: '' },
-  ]);
+  const [splits, setSplits] = useState<Array<{ categoryId: string; amountStr: string; notes: string }>>(UNSAVED_SPLITS);
 
   // Accounts & Categories
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -117,6 +177,7 @@ export const TransactionModal = () => {
     const clean = rawVal.replace(/[^0-9.+\-\s]/g, '');
     const formatted = formatIndianNumberString(clean);
     setAmountStr(formatted);
+    setDuplicateWarning(null); // it was about the amount before
 
     // Maintain accurate caret position after comma insertion/removal
     requestAnimationFrame(() => {
@@ -130,12 +191,6 @@ export const TransactionModal = () => {
       }
       amountInputRef.current.setSelectionRange(newPos, newPos);
     });
-  };
-
-  const handleApplyEvaluation = () => {
-    if (amountEvaluation.isValid && amountEvaluation.isPositive) {
-      setAmountStr(formatIndianNumberString(amountEvaluation.value.toString()));
-    }
   };
 
   const handleAppendOperator = (op: '+' | '-') => {
@@ -191,7 +246,7 @@ export const TransactionModal = () => {
         setSelectedTags(editingTransaction.tags?.map((t: string) => ({ id: t, name: t, color: '#3B82F6' })) || []);
         setTagInput('');
         setDuplicateWarning(null);
-        setDate(editingTransaction.date || new Date().toISOString().substring(0, 10));
+        setDate(editingTransaction.date || toDateKey(new Date()));
         if (editingTransaction.splits && editingTransaction.splits.length > 0) {
           setSplits(editingTransaction.splits.map((s: any) => ({
             categoryId: s.category_id,
@@ -201,10 +256,7 @@ export const TransactionModal = () => {
           setShowSplits(true);
         } else {
           setShowSplits(false);
-          setSplits([
-            { categoryId: '', amountStr: '', notes: '' },
-            { categoryId: '', amountStr: '', notes: '' },
-          ]);
+          setSplits(UNSAVED_SPLITS());
         }
       } else {
         setType(transactionModalType);
@@ -219,11 +271,8 @@ export const TransactionModal = () => {
         setTagInput('');
         setShowSplits(false);
         setDuplicateWarning(null);
-        setDate(new Date().toISOString().substring(0, 10));
-        setSplits([
-          { categoryId: '', amountStr: '', notes: '' },
-          { categoryId: '', amountStr: '', notes: '' },
-        ]);
+        setDate(toDateKey(new Date()));
+        setSplits(UNSAVED_SPLITS());
       }
 
       // Fetch accounts and categories
@@ -256,23 +305,6 @@ export const TransactionModal = () => {
       loadMerchantsAndTags();
     }
   }, [isTransactionModalOpen, transactionModalType, preselectedAccountId, editingTransaction]);
-
-  // Close dropdowns when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (merchantRef.current && !merchantRef.current.contains(e.target as Node)) {
-        setMerchantDropdownOpen(false);
-      }
-      if (tagRef.current && !tagRef.current.contains(e.target as Node)) {
-        setTagDropdownOpen(false);
-      }
-      if (categoryRef.current && !categoryRef.current.contains(e.target as Node)) {
-        setCategoryDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
 
   // Helper to find selected category object across tree
   const selectedCategory = React.useMemo(() => {
@@ -401,11 +433,11 @@ export const TransactionModal = () => {
   };
 
   // Quick Date Helpers
-  const setDateToday = () => setDate(new Date().toISOString().substring(0, 10));
+  const setDateToday = () => setDate(toDateKey(new Date()));
   const setDateYesterday = () => {
     const d = new Date();
     d.setDate(d.getDate() - 1);
-    setDate(d.toISOString().substring(0, 10));
+    setDate(toDateKey(d));
   };
 
   const handleAddSplit = () => {
@@ -425,29 +457,30 @@ export const TransactionModal = () => {
   };
 
   const handleSubmit = async (confirmDup = false, keepOpen = false) => {
+    if (loading) return;
     if (!amountEvaluation.isValid || !amountEvaluation.isPositive) {
-      showToast(amountEvaluation.errorMessage || 'Please enter a valid amount greater than zero', 'error');
+      showToast(amountEvaluation.errorMessage || 'Enter an amount above zero', 'error');
       return;
     }
 
     const resolvedAmountStr = amountEvaluation.value.toString();
     const minorAmount = toMinorUnits(resolvedAmountStr);
     if (minorAmount <= 0) {
-      showToast('Please enter a valid amount greater than zero', 'error');
+      showToast('Enter an amount above zero', 'error');
       return;
     }
     if (!accountId) {
-      showToast('Please select an account', 'error');
+      showToast('Choose an account', 'error');
       return;
     }
 
     if (type === 'transfer') {
       if (!destinationAccountId) {
-        showToast('Please select a destination account', 'error');
+        showToast('Choose the account the money goes to', 'error');
         return;
       }
       if (accountId === destinationAccountId) {
-        showToast('Source and destination accounts must be different', 'error');
+        showToast('Choose two different accounts', 'error');
         return;
       }
     }
@@ -462,7 +495,7 @@ export const TransactionModal = () => {
       }));
       const splitTotal = formattedSplits.reduce((sum, s) => sum + s.amount, 0);
       if (splitTotal !== minorAmount) {
-        showToast(`Splits sum (₹${splitTotal / 100}) must equal transaction total (₹${minorAmount / 100})`, 'error');
+        showToast(`The splits add up to ${formatMoney(splitTotal)}, but the total is ${formatMoney(minorAmount)}`, 'error');
         return;
       }
     }
@@ -494,7 +527,7 @@ export const TransactionModal = () => {
         if (!res.ok) throw new Error(data.error);
 
         triggerRefresh();
-        showToast('Transaction updated successfully!');
+        showToast('Transaction updated');
         closeTransactionModal();
         return;
       }
@@ -526,7 +559,7 @@ export const TransactionModal = () => {
         triggerRefresh();
 
         if (keepOpen) {
-          showToast(`Transfer of ₹${resolvedAmountStr} recorded! Ready for next on ${formatDateDMY(date)}.`);
+          showToast(`Transfer of ${formatMoney(minorAmount)} saved. The next one starts on ${formatDateDMY(date)}.`);
           setAmountStr('');
           setNotes('');
           loadMerchantsAndTags();
@@ -534,7 +567,7 @@ export const TransactionModal = () => {
             amountInputRef.current?.focus();
           }, 50);
         } else {
-          showToast('Transfer completed successfully!');
+          showToast(`Transfer of ${formatMoney(minorAmount)} saved`);
           closeTransactionModal();
         }
       } else {
@@ -568,7 +601,7 @@ export const TransactionModal = () => {
         triggerRefresh();
 
         if (keepOpen) {
-          showToast(`${type === 'expense' ? 'Expense' : 'Income'} of ₹${resolvedAmountStr} saved! Ready for next on ${formatDateDMY(date)}.`);
+          showToast(`${type === 'expense' ? 'Expense' : 'Income'} of ${formatMoney(minorAmount)} saved. The next one starts on ${formatDateDMY(date)}.`);
           // Clear inputs for next transaction
           setAmountStr('');
           setMerchantName('');
@@ -577,17 +610,14 @@ export const TransactionModal = () => {
           setSelectedTags([]);
           setTagInput('');
           setNotes('');
-          setSplits([
-            { categoryId: '', amountStr: '', notes: '' },
-            { categoryId: '', amountStr: '', notes: '' },
-          ]);
+          setSplits(UNSAVED_SPLITS());
           // Reload merchants so autocomplete has fresh database records
           loadMerchantsAndTags();
           setTimeout(() => {
             amountInputRef.current?.focus();
           }, 50);
         } else {
-          showToast(`${type === 'expense' ? 'Expense' : 'Income'} of ₹${resolvedAmountStr} saved!`);
+          showToast(`${type === 'expense' ? 'Expense' : 'Income'} of ${formatMoney(minorAmount)} saved`);
           closeTransactionModal();
         }
       }
@@ -669,9 +699,11 @@ export const TransactionModal = () => {
     setMerchantSelectedIndex(0);
   }, [merchantName]);
 
+  // A main category is listed above the subcategory that matched, so start on the match itself
   useEffect(() => {
-    setCategorySelectedIndex(0);
-  }, [categorySearch]);
+    const query = categorySearch.trim().toLowerCase();
+    setCategorySelectedIndex(query ? Math.max(0, flattenedCategories.findIndex(cat => cat.name.toLowerCase().includes(query))) : 0);
+  }, [categorySearch, flattenedCategories]);
 
   useEffect(() => {
     setTagSelectedIndex(0);
@@ -680,178 +712,147 @@ export const TransactionModal = () => {
   // Global Ctrl/Cmd + Enter to save transaction
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && isTransactionModalOpen) {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && isTransactionModalOpen && !showManageModal && !isCategoryModalOpen) {
         e.preventDefault();
         handleSubmit(false, false);
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isTransactionModalOpen, handleSubmit]);
+  }, [isTransactionModalOpen, showManageModal, isCategoryModalOpen, handleSubmit]);
 
   if (!isTransactionModalOpen) return null;
 
+  const pickCategory = (id: string) => {
+    setCategoryId(id);
+    setCategorySearch('');
+    setCategoryDropdownOpen(false);
+  };
+
+  const addCategory = () => {
+    setCategoryDropdownOpen(false);
+    setCategorySearch('');
+    openCategoryModal(type === 'income' ? 'income' : 'expense', undefined, categorySearch.trim(), false, newCat => {
+      fetch('/api/categories')
+        .then(r => r.json())
+        .then(d => {
+          if (d.tree) setCategoryTree(d.tree);
+          if (newCat?.id) setCategoryId(newCat.id);
+        });
+    });
+  };
+
+  const merchantListOptions: ListOption[] = merchantOptions.map(opt => opt.type === 'add'
+    ? { key: 'add-payee', isNew: true, label: <>Add “{opt.name}”</>, pick: () => selectMerchant(opt.name) }
+    : { key: opt.id || opt.name, label: opt.name, selected: merchantName.trim().toLowerCase() === opt.name.toLowerCase(), pick: () => selectMerchant(opt.name, opt.defaultCategoryId) });
+
+  const categoryListOptions: ListOption[] = flattenedCategories.map(cat => ({
+    key: cat.id,
+    label: cat.name,
+    detail: categorySearch && !cat.isParent ? cat.fullName.split(' › ')[0] : undefined,
+    color: cat.color ?? '',
+    indent: !cat.isParent,
+    selected: categoryId === cat.id,
+    pick: () => pickCategory(cat.id),
+  }));
+
+  const tagListOptions: ListOption[] = tagOptions.map(opt => opt.type === 'create'
+    ? { key: 'create-tag', isNew: true, label: <>Create “{opt.name}”</>, pick: () => handleCreateAndAddTag(opt.name) }
+    : { key: opt.id || opt.name, label: opt.name, color: opt.tag?.color ?? '', detail: opt.tag?.transaction_count || undefined, pick: () => { if (opt.tag) handleAddTag(opt.tag); } });
+
+  /** Arrow keys, Enter and Tab for a field with a list under it. Returns true when the key was used. */
+  const listKeys = (
+    e: React.KeyboardEvent,
+    { open, setOpen, options, index, setIndex }: { open: boolean; setOpen: (open: boolean) => void; options: ListOption[]; index: number; setIndex: React.Dispatch<React.SetStateAction<number>> }
+  ): boolean => {
+    if (e.metaKey || e.ctrlKey) return false; // saves the transaction
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) setOpen(true);
+      else setIndex(i => (e.key === 'ArrowDown' ? Math.min(i + 1, options.length - 1) : Math.max(i - 1, 0)));
+      return true;
+    }
+    if (e.key === 'Tab') setOpen(false);
+    if (e.key === 'Enter' && open && options[index]) {
+      e.preventDefault();
+      options[index].pick();
+      return true;
+    }
+    return false;
+  };
+
+  const comboProps = (id: string, open: boolean, index: number) => ({
+    role: 'combobox',
+    autoComplete: 'off',
+    'aria-expanded': open,
+    'aria-controls': `${id}-list`,
+    'aria-activedescendant': open ? `${id}-list-${index}` : undefined,
+  });
+
+  const accountOptions = accounts.map(acc => {
+    const balance = acc.isLiability ? (acc.totalDebt ?? acc.current_balance) : acc.current_balance;
+    return (
+      <option key={acc.id} value={acc.id}>
+        {acc.name} ({acc.isLiability ? `owes ${formatMoney(balance)}` : formatMoney(balance)})
+      </option>
+    );
+  });
+
+  const sumIsWrong = amountEvaluation.hasExpression && !(amountEvaluation.isValid && amountEvaluation.isPositive);
+  const total = amountEvaluation.isValid && amountEvaluation.isPositive ? toMinorUnits(amountEvaluation.value.toString()) : 0;
+  const unsplit = total - splits.reduce((sum, split) => sum + toMinorUnits(split.amountStr || '0'), 0);
+
   return (
     <>
-      <div className="modal-overlay" onClick={closeTransactionModal}>
-        <div
-          className="modal-content transaction-modal-compact"
-          onClick={e => e.stopPropagation()}
-          style={{ maxWidth: '540px', padding: '1.5rem', maxHeight: '90vh', overflowY: 'auto' }}
-        >
-          {/* Header */}
-          <div className="modal-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
-            <h2 className="modal-title" style={{ fontSize: '1.2rem', fontWeight: 600 }}>
-              {editingTransaction ? 'Edit Transaction' : 'Record Transaction'}
-            </h2>
-            <button className="btn-icon" onClick={closeTransactionModal}>
-              <X size={18} />
+      <Modal
+        title={editingTransaction ? 'Edit transaction' : 'Add transaction'}
+        busy={loading}
+        onClose={closeTransactionModal}
+        onSubmit={e => { e.preventDefault(); handleSubmit(false, false); }}
+        footer={
+          <>
+            {!editingTransaction && (
+              <button type="button" className="btn-secondary" onClick={() => handleSubmit(false, true)} disabled={loading} title="Saves this one and keeps the form open with the same date">
+                Save and add another
+              </button>
+            )}
+            <button type="submit" className="btn-primary" disabled={loading}>
+              {loading && <Loader2 size={15} className="animate-spin" aria-hidden />}
+              {editingTransaction ? 'Save changes' : type === 'transfer' ? 'Save transfer' : `Save ${type}`}
             </button>
-          </div>
+          </>
+        }
+      >
+        <div className="form">
+          <Segmented
+            block
+            label="Type"
+            value={type}
+            onChange={setType}
+            options={[{ value: 'expense', label: 'Expense' }, { value: 'income', label: 'Income' }, { value: 'transfer', label: 'Transfer' }]}
+          />
 
-          {/* Type Selector (Pills) */}
-          <div
-            className="type-selector"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr 1fr',
-              gap: '0.375rem',
-              backgroundColor: 'var(--bg-subtle)',
-              padding: '0.25rem',
-              borderRadius: 'var(--radius-md)',
-              marginBottom: '1.25rem',
-            }}
-          >
-            {(['expense', 'income', 'transfer'] as const).map(t => {
-              const active = type === t;
-              let activeColor = 'var(--text-primary)';
-              if (active && t === 'expense') activeColor = 'var(--color-expense)';
-              if (active && t === 'income') activeColor = 'var(--color-income)';
-              if (active && t === 'transfer') activeColor = 'var(--color-transfer)';
-
-              return (
-                <button
-                  key={t}
-                  onClick={() => setType(t)}
-                  style={{
-                    padding: '0.5rem',
-                    borderRadius: 'var(--radius-sm)',
-                    fontSize: '0.875rem',
-                    fontWeight: 600,
-                    backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
-                    color: activeColor,
-                    boxShadow: active ? 'var(--shadow-sm)' : 'none',
-                    textTransform: 'capitalize',
-                    border: 'none',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  {t}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Amount Input */}
-          <div className="amount-section" style={{ marginBottom: '1.25rem' }}>
-            <div className="amount-label-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem', flexWrap: 'wrap', gap: '0.25rem' }}>
-              <label style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: '0.05em' }}>
-                AMOUNT (₹)
-              </label>
-
-              {/* Math Operators & Quick Amount Chips */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                <button
-                  type="button"
-                  onClick={() => handleAppendOperator('+')}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '2px',
-                    fontSize: '0.72rem',
-                    padding: '0.15rem 0.45rem',
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-default)',
-                    color: 'var(--text-secondary)',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                  }}
-                  title="Add amount (+)"
-                >
-                  <Plus size={11} /> Add
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAppendOperator('-')}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '2px',
-                    fontSize: '0.72rem',
-                    padding: '0.15rem 0.45rem',
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-default)',
-                    color: 'var(--text-secondary)',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                  }}
-                  title="Subtract amount (-)"
-                >
-                  <Minus size={11} /> Sub
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleQuickAddAmount(100)}
-                  style={{
-                    fontSize: '0.72rem',
-                    padding: '0.15rem 0.4rem',
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-default)',
-                    color: 'var(--text-muted)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  +100
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleQuickAddAmount(500)}
-                  style={{
-                    fontSize: '0.72rem',
-                    padding: '0.15rem 0.4rem',
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: 'var(--bg-subtle)',
-                    border: '1px solid var(--border-default)',
-                    color: 'var(--text-muted)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  +500
-                </button>
+          <div className="form-group">
+            <div className="spread">
+              <label className="form-label" htmlFor="tx-amount">Amount</label>
+              <div className="cluster" style={{ gap: '0.125rem' }}>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => handleAppendOperator('+')} aria-label="Plus" title="Add another amount">+</button>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => handleAppendOperator('-')} aria-label="Minus" title="Subtract an amount">−</button>
+                <button type="button" className="btn-ghost btn-sm num" onClick={() => handleQuickAddAmount(100)}>+100</button>
+                <button type="button" className="btn-ghost btn-sm num" onClick={() => handleQuickAddAmount(500)}>+500</button>
               </div>
             </div>
-
-            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-              <span
-                style={{
-                  position: 'absolute',
-                  left: '1rem',
-                  fontSize: '1.5rem',
-                  fontWeight: 600,
-                  color: 'var(--text-muted)',
-                }}
-              >
-                ₹
-              </span>
+            <div className="input-money input-money-lg">
+              <span aria-hidden>₹</span>
               <input
+                id="tx-amount"
                 ref={amountInputRef}
-                className="amount-input"
                 type="text"
+                inputMode="decimal"
+                autoComplete="off"
                 autoFocus
+                placeholder="0"
+                aria-invalid={sumIsWrong || undefined}
                 value={amountStr}
                 onChange={handleAmountChange}
                 onBlur={() => {
@@ -859,1056 +860,210 @@ export const TransactionModal = () => {
                     setAmountStr(formatIndianNumberString(amountEvaluation.value.toString()));
                   }
                 }}
-                placeholder="0 (e.g. 1200 + 450 - 50)"
-                style={{
-                  width: '100%',
-                  padding: '0.75rem 1rem 0.75rem 2.5rem',
-                  fontSize: '1.75rem',
-                  fontWeight: 700,
-                  backgroundColor: 'var(--bg-subtle)',
-                  border: `1px solid ${
-                    amountEvaluation.hasExpression && !amountEvaluation.isPositive && amountEvaluation.errorMessage
-                      ? 'var(--color-expense)'
-                      : amountEvaluation.hasExpression && amountEvaluation.isValid
-                      ? 'var(--brand-primary)'
-                      : 'var(--border-default)'
-                  }`,
-                  borderRadius: 'var(--radius-lg)',
-                  color: 'var(--text-primary)',
-                  fontVariantNumeric: 'tabular-nums',
-                  outline: 'none',
-                }}
               />
             </div>
-
-            {/* Live Expression Evaluation Badge */}
-            {amountEvaluation.hasExpression && (
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  marginTop: '0.45rem',
-                  padding: '0.4rem 0.75rem',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: !amountEvaluation.isPositive && amountEvaluation.errorMessage
-                    ? 'var(--color-expense-subtle)'
-                    : 'var(--brand-light)',
-                  border: `1px solid ${
-                    !amountEvaluation.isPositive && amountEvaluation.errorMessage
-                      ? 'rgba(239, 68, 68, 0.3)'
-                      : 'rgba(99, 102, 241, 0.3)'
-                  }`,
-                  fontSize: '0.8rem',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <Calculator
-                    size={14}
-                    style={{
-                      color: !amountEvaluation.isPositive && amountEvaluation.errorMessage
-                        ? 'var(--color-expense)'
-                        : 'var(--brand-primary)',
-                    }}
-                  />
-                  {amountEvaluation.isValid && amountEvaluation.isPositive ? (
-                    <span style={{ fontWeight: 600, color: 'var(--brand-primary)' }}>
-                      Net Sum = ₹{amountEvaluation.value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                    </span>
-                  ) : (
-                    <span style={{ color: 'var(--color-expense)', fontWeight: 600 }}>
-                      {amountEvaluation.errorMessage || 'Net sum must be positive (> ₹0)'}
-                    </span>
-                  )}
-                </div>
-
-                {amountEvaluation.isValid && amountEvaluation.isPositive && (
-                  <button
-                    type="button"
-                    onClick={handleApplyEvaluation}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--brand-primary)',
-                      fontSize: '0.75rem',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      padding: '0 4px',
-                    }}
-                  >
-                    Apply ₹{amountEvaluation.value}
-                  </button>
-                )}
-              </div>
+            {amountEvaluation.hasExpression ? (
+              sumIsWrong
+                ? <div className="form-error">{amountEvaluation.errorMessage || 'The sum must be above zero'}</div>
+                : <div className="form-hint num" role="status">= {formatMoney(total)}</div>
+            ) : (
+              <div className="form-hint">You can type a sum, such as 1200 + 450 − 50</div>
             )}
           </div>
 
-          {/* Duplicate Warning Prompt */}
           {duplicateWarning && (
-            <div
-              style={{
-                backgroundColor: 'var(--color-warning-subtle)',
-                border: '1px solid var(--color-warning)',
-                padding: '0.75rem',
-                borderRadius: 'var(--radius-md)',
-                marginBottom: '1rem',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.5rem',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-warning)', fontWeight: 600, fontSize: '0.875rem' }}>
-                <AlertCircle size={16} /> Possible duplicate transaction detected!
+            <Notice tone="warning" role="alert" title="This may be a duplicate">
+              <p>A matching transaction of {formatMoney(total)} was recorded within the last 48 hours.</p>
+              <div className="cluster" style={{ marginTop: '0.625rem' }}>
+                <button type="button" className="btn-secondary btn-sm" onClick={() => handleSubmit(true, pendingKeepOpen)}>Keep both</button>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => setDuplicateWarning(null)}>Don’t add it</button>
               </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                A matching transaction for ₹{amountStr} was recorded within the last 48 hours. Would you like to keep both or cancel?
-              </div>
-              <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.25rem' }}>
-                <button
-                  className="btn-primary"
-                  style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}
-                  onClick={() => handleSubmit(true, pendingKeepOpen)}
-                >
-                  Keep Both
-                </button>
-                <button
-                  className="btn-secondary"
-                  style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}
-                  onClick={() => setDuplicateWarning(null)}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
+            </Notice>
           )}
 
-          {/* Transfer Source & Destination */}
           {type === 'transfer' ? (
-            <div className="form-row" style={{ marginBottom: '1rem' }}>
-              <div className="form-group">
-                <label className="form-label">FROM ACCOUNT</label>
-                <select
-                  className="form-select"
-                  value={accountId}
-                  onChange={e => setAccountId(e.target.value)}
-                >
-                  {accounts.map(acc => {
-                    const bal = acc.isLiability ? (acc.totalDebt ?? acc.current_balance) : acc.current_balance;
-                    return (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} {acc.is_default ? '★ (Default)' : ''} (₹{(bal / 100).toLocaleString('en-IN')})
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-              <div className="form-group">
-                <label className="form-label">TO ACCOUNT</label>
-                <select
-                  className="form-select"
-                  value={destinationAccountId}
-                  onChange={e => setDestinationAccountId(e.target.value)}
-                >
-                  {accounts.map(acc => {
-                    const bal = acc.isLiability ? (acc.totalDebt ?? acc.current_balance) : acc.current_balance;
-                    return (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} {acc.is_default ? '★ (Default)' : ''} (₹{(bal / 100).toLocaleString('en-IN')})
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
+            <div className="form-row">
+              <Field label="From">
+                <select className="form-select" value={accountId} onChange={e => setAccountId(e.target.value)}>{accountOptions}</select>
+              </Field>
+              <Field label="To">
+                <select className="form-select" value={destinationAccountId} onChange={e => setDestinationAccountId(e.target.value)}>{accountOptions}</select>
+              </Field>
             </div>
           ) : (
-            /* Expense / Income Account & Merchant & Category */
             <>
-              <div className="form-row" style={{ marginBottom: '1rem' }}>
+              <div className={showSplits ? undefined : 'form-row'}>
                 <div className="form-group">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
-                    <label className="form-label" style={{ marginBottom: 0 }}>ACCOUNT</label>
+                  <div className="spread">
+                    <label className="form-label" htmlFor="tx-payee">{type === 'income' ? 'Received from' : 'Paid to'}</label>
+                    <button type="button" className="link small" onClick={() => { setManageInitialTab('payees'); setShowManageModal(true); }}>Manage</button>
                   </div>
-                  <select
-                    className="form-select"
-                    value={accountId}
-                    onChange={e => setAccountId(e.target.value)}
-                  >
-                    {accounts.map(acc => {
-                      const bal = acc.isLiability ? (acc.totalDebt ?? acc.current_balance) : acc.current_balance;
-                      return (
-                        <option key={acc.id} value={acc.id}>
-                          {acc.name} {acc.is_default ? '★ (Default)' : ''} (₹{(bal / 100).toLocaleString('en-IN')})
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-
-                {/* Merchant / Payee Autocomplete Combobox (NO color dots) */}
-                <div className="form-group" ref={merchantRef} style={{ position: 'relative' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
-                    <label className="form-label" style={{ marginBottom: 0 }}>MERCHANT / PAYEE</label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setManageInitialTab('payees');
-                        setShowManageModal(true);
-                      }}
-                      style={{
-                        fontSize: '0.7rem',
-                        color: 'var(--text-muted)',
-                        background: 'none',
-                        border: 'none',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '2px',
-                      }}
-                      title="Manage Payees"
-                    >
-                      <Settings2 size={11} /> Manage
-                    </button>
+                  <div ref={merchantRef}>
+                    <input
+                      id="tx-payee"
+                      type="text"
+                      className="form-input"
+                      {...comboProps('tx-payee', merchantDropdownOpen, merchantSelectedIndex)}
+                      value={merchantName}
+                      onChange={e => { setMerchantName(e.target.value); setMerchantDropdownOpen(true); }}
+                      onClick={() => setMerchantDropdownOpen(true)}
+                      onKeyDown={e => listKeys(e, { open: merchantDropdownOpen, setOpen: setMerchantDropdownOpen, options: merchantListOptions, index: merchantSelectedIndex, setIndex: setMerchantSelectedIndex })}
+                      placeholder="Search or add"
+                    />
                   </div>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={merchantName}
-                    onChange={e => {
-                      setMerchantName(e.target.value);
-                      setMerchantDropdownOpen(true);
-                    }}
-                    onFocus={() => setMerchantDropdownOpen(true)}
-                    onKeyDown={e => {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        if (!merchantDropdownOpen) {
-                          setMerchantDropdownOpen(true);
-                        } else {
-                          setMerchantSelectedIndex(i => Math.min(i + 1, merchantOptions.length - 1));
-                        }
-                      } else if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        if (!merchantDropdownOpen) {
-                          setMerchantDropdownOpen(true);
-                        } else {
-                          setMerchantSelectedIndex(i => Math.max(i - 1, 0));
-                        }
-                      } else if (e.key === 'Enter') {
-                        if (merchantDropdownOpen && merchantOptions.length > 0 && merchantSelectedIndex >= 0 && merchantSelectedIndex < merchantOptions.length) {
-                          e.preventDefault();
-                          const opt = merchantOptions[merchantSelectedIndex];
-                          if (opt.type === 'add') {
-                            selectMerchant(opt.name);
-                          } else {
-                            selectMerchant(opt.name, opt.defaultCategoryId);
-                          }
-                        }
-                      } else if (e.key === 'Escape') {
-                        setMerchantDropdownOpen(false);
-                      }
-                    }}
-                    placeholder="Search or add payee..."
-                    autoComplete="off"
-                  />
-
-                  {/* Dropdown Suggestions */}
                   {merchantDropdownOpen && (
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: '100%',
-                        left: 0,
-                        right: 0,
-                        backgroundColor: 'var(--bg-surface)',
-                        border: '1px solid var(--border-default)',
-                        borderRadius: 'var(--radius-md)',
-                        boxShadow: '0 8px 24px rgba(0,0,0,0.3)',
-                        zIndex: 50,
-                        maxHeight: '180px',
-                        overflowY: 'auto',
-                        marginTop: '4px',
-                      }}
-                    >
-                      {merchantOptions.length === 0 ? (
-                        <div style={{ padding: '0.6rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                          Start typing to see payees...
-                        </div>
-                      ) : (
-                        merchantOptions.map((opt, idx) => {
-                          const isHighlighted = idx === merchantSelectedIndex;
-                          if (opt.type === 'add') {
-                            return (
-                              <div
-                                key="add-payee"
-                                style={{
-                                  padding: '0.5rem 0.75rem',
-                                  fontSize: '0.8rem',
-                                  color: 'var(--brand-primary)',
-                                  cursor: 'pointer',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '0.5rem',
-                                  borderBottom: filteredMerchants.length > 0 ? '1px solid var(--border-subtle)' : 'none',
-                                  backgroundColor: isHighlighted ? 'rgba(59, 130, 246, 0.18)' : 'rgba(59, 130, 246, 0.08)',
-                                  outline: isHighlighted ? '1px solid var(--brand-primary)' : 'none',
-                                }}
-                                onMouseEnter={() => setMerchantSelectedIndex(idx)}
-                                onMouseDown={e => {
-                                  e.preventDefault();
-                                  selectMerchant(opt.name);
-                                }}
-                              >
-                                <Plus size={14} /> Add payee &ldquo;<strong>{opt.name}</strong>&rdquo;
-                              </div>
-                            );
-                          }
-                          return (
-                            <div
-                              key={opt.id || opt.name}
-                              style={{
-                                padding: '0.5rem 0.75rem',
-                                fontSize: '0.8125rem',
-                                cursor: 'pointer',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                color: 'var(--text-primary)',
-                                backgroundColor: isHighlighted ? 'var(--bg-subtle)' : 'transparent',
-                                outline: isHighlighted ? '1px solid var(--border-default)' : 'none',
-                                transition: 'background-color 0.12s ease',
-                              }}
-                              onMouseEnter={() => setMerchantSelectedIndex(idx)}
-                              onMouseDown={e => {
-                                e.preventDefault();
-                                selectMerchant(opt.name, opt.defaultCategoryId);
-                              }}
-                            >
-                              <span>{opt.name}</span>
-                              {merchantName.trim().toLowerCase() === opt.name.toLowerCase() && (
-                                <Check size={14} style={{ color: 'var(--color-income)' }} />
-                              )}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
+                    <OptionList id="tx-payee-list" label="Payees" anchor={merchantRef} options={merchantListOptions} active={merchantSelectedIndex} onActive={setMerchantSelectedIndex} onClose={() => setMerchantDropdownOpen(false)} empty="No payees yet. Type a name to add one." />
                   )}
                 </div>
-              </div>
 
-              {/* Searchable Category Combobox */}
-              {!showSplits && (
-                <div className="form-group" style={{ marginBottom: '1rem', position: 'relative' }} ref={categoryRef}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
-                    <label className="form-label" style={{ marginBottom: 0 }}>CATEGORY</label>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          openCategoryModal(
-                            type === 'income' ? 'income' : 'expense',
-                            undefined,
-                            categorySearch.trim(),
-                            false,
-                            newCat => {
-                              fetch('/api/categories')
-                                .then(r => r.json())
-                                .then(d => {
-                                  if (d.tree) setCategoryTree(d.tree);
-                                  if (newCat?.id) setCategoryId(newCat.id);
-                                });
-                            }
-                          );
-                        }}
-                        style={{ fontSize: '0.75rem', color: 'var(--brand-primary)', fontWeight: 600, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                      >
-                        + Add Category
-                      </button>
-                      <span style={{ color: 'var(--border-color)' }}>•</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowSplits(true)}
-                        style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 500, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}
-                      >
-                        + Split
-                      </button>
+                {!showSplits && (
+                  <div className="form-group">
+                    <div className="spread">
+                      <label className="form-label" htmlFor="tx-category">Category</label>
+                      <button type="button" className="link small" onClick={() => setShowSplits(true)}>Split</button>
                     </div>
-                  </div>
-
-                  <div style={{ position: 'relative' }}>
-                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                      <Search
-                        size={15}
-                        style={{
-                          position: 'absolute',
-                          left: '0.75rem',
-                          color: 'var(--text-muted)',
-                          pointerEvents: 'none',
-                        }}
-                      />
+                    <div ref={categoryRef} className="combobox-container">
                       <input
+                        id="tx-category"
                         ref={categoryInputRef}
                         type="text"
                         className="form-input"
-                        style={{
-                          paddingLeft: '2.25rem',
-                          paddingRight: selectedCategory ? '4.5rem' : '2.25rem',
-                        }}
-                        placeholder={selectedCategory ? selectedCategory.fullName : 'Search or select category...'}
+                        style={{ paddingRight: '3.75rem' }}
+                        {...comboProps('tx-category', categoryDropdownOpen, categorySelectedIndex)}
+                        placeholder={selectedCategory ? selectedCategory.fullName : 'Search'}
                         value={categoryDropdownOpen ? categorySearch : (selectedCategory ? selectedCategory.fullName : '')}
-                        onChange={e => {
-                          setCategorySearch(e.target.value);
-                          setCategoryDropdownOpen(true);
-                        }}
-                        onFocus={() => {
-                          setCategoryDropdownOpen(true);
-                        }}
-                        onKeyDown={e => {
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            if (!categoryDropdownOpen) {
-                              setCategoryDropdownOpen(true);
-                            } else {
-                              setCategorySelectedIndex(i => Math.min(i + 1, flattenedCategories.length - 1));
-                            }
-                          } else if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            if (!categoryDropdownOpen) {
-                              setCategoryDropdownOpen(true);
-                            } else {
-                              setCategorySelectedIndex(i => Math.max(i - 1, 0));
-                            }
-                          } else if (e.key === 'Escape') {
-                            setCategoryDropdownOpen(false);
-                          } else if (e.key === 'Enter') {
-                            e.preventDefault();
-                            if (categoryDropdownOpen && flattenedCategories.length > 0 && categorySelectedIndex >= 0 && categorySelectedIndex < flattenedCategories.length) {
-                              const selected = flattenedCategories[categorySelectedIndex];
-                              setCategoryId(selected.id);
-                              setCategorySearch('');
-                              setCategoryDropdownOpen(false);
-                            } else if (!categoryDropdownOpen) {
-                              setCategoryDropdownOpen(true);
-                            }
-                          }
-                        }}
+                        onChange={e => { setCategorySearch(e.target.value); setCategoryDropdownOpen(true); }}
+                        onFocus={e => e.target.select()} // so that typing starts a new search
+                        onClick={() => setCategoryDropdownOpen(true)}
+                        onKeyDown={e => listKeys(e, { open: categoryDropdownOpen, setOpen: setCategoryDropdownOpen, options: categoryListOptions, index: categorySelectedIndex, setIndex: setCategorySelectedIndex })}
                       />
-
-                      {/* Right icons: Clear & Toggle */}
-                      <div style={{ position: 'absolute', right: '0.65rem', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                      <div className="input-actions">
                         {categoryId && (
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setCategoryId('');
-                              setCategorySearch('');
-                              categoryInputRef.current?.focus();
-                            }}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              cursor: 'pointer',
-                              color: 'var(--text-muted)',
-                              padding: '2px',
-                              borderRadius: '50%',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                            title="Clear category"
-                          >
-                            <X size={14} />
-                          </button>
+                          <button type="button" aria-label="Clear category" onClick={() => { setCategoryId(''); setCategorySearch(''); categoryInputRef.current?.focus(); }}><X size={14} /></button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setCategoryDropdownOpen(prev => !prev)}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            cursor: 'pointer',
-                            color: 'var(--text-muted)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            padding: '2px',
-                          }}
-                        >
-                          <ChevronDown
-                            size={16}
-                            style={{
-                              transform: categoryDropdownOpen ? 'rotate(180deg)' : 'none',
-                              transition: 'transform 0.15s ease',
-                            }}
-                          />
-                        </button>
+                        <button type="button" tabIndex={-1} aria-label="Show categories" onClick={() => { if (!categoryDropdownOpen) categoryInputRef.current?.focus(); setCategoryDropdownOpen(open => !open); }}><ChevronDown size={16} /></button>
                       </div>
                     </div>
-
-                    {/* Filtered Dropdown */}
                     {categoryDropdownOpen && (
-                      <div
-                        style={{
-                          position: 'absolute',
-                          top: '100%',
-                          left: 0,
-                          right: 0,
-                          backgroundColor: 'var(--bg-surface)',
-                          border: '1px solid var(--border-default)',
-                          borderRadius: 'var(--radius-md)',
-                          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.35)',
-                          zIndex: 60,
-                          maxHeight: '260px',
-                          overflowY: 'auto',
-                          marginTop: '4px',
-                          padding: '0.35rem',
-                        }}
-                      >
-                        {filteredCategories.length === 0 ? (
-                          <div style={{ padding: '0.75rem', fontSize: '0.8125rem', color: 'var(--text-muted)', textAlign: 'center' }}>
-                            No categories found matching &ldquo;<strong>{categorySearch}</strong>&rdquo;
-                          </div>
-                        ) : (() => {
-                          let runningFlatIdx = -1;
-                          return filteredCategories.map(parent => {
-                            runningFlatIdx += 1;
-                            const parentFlatIdx = runningFlatIdx;
-                            const isParentActive = categorySelectedIndex === parentFlatIdx;
-                            const isParentSelected = categoryId === parent.id;
-
-                            return (
-                              <div key={parent.id} style={{ marginBottom: '0.35rem' }}>
-                                {/* Parent Category Option */}
-                                <div
-                                  style={{
-                                    padding: '0.45rem 0.6rem',
-                                    fontSize: '0.8125rem',
-                                    fontWeight: 600,
-                                    borderRadius: 'var(--radius-sm)',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    color: parent.color || 'var(--text-primary)',
-                                    backgroundColor: isParentActive
-                                      ? 'rgba(79, 70, 229, 0.22)'
-                                      : isParentSelected
-                                        ? 'rgba(79, 70, 229, 0.12)'
-                                        : 'transparent',
-                                    outline: isParentActive ? '1px solid var(--brand-primary)' : 'none',
-                                    transition: 'background-color 0.12s ease',
-                                  }}
-                                  onMouseEnter={() => setCategorySelectedIndex(parentFlatIdx)}
-                                  onMouseDown={e => {
-                                    e.preventDefault();
-                                    setCategoryId(parent.id);
-                                    setCategorySearch('');
-                                    setCategoryDropdownOpen(false);
-                                  }}
-                                >
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                    <span
-                                      style={{
-                                        width: '10px',
-                                        height: '10px',
-                                        borderRadius: '50%',
-                                        backgroundColor: parent.color || '#6B7280',
-                                        flexShrink: 0,
-                                      }}
-                                    />
-                                    <span>{parent.name}</span>
-                                  </div>
-                                  {isParentSelected && <Check size={14} style={{ color: 'var(--brand-primary)' }} />}
-                                </div>
-
-                                {/* Subcategories */}
-                                {parent.subcategories?.map(sub => {
-                                  runningFlatIdx += 1;
-                                  const subFlatIdx = runningFlatIdx;
-                                  const isSubActive = categorySelectedIndex === subFlatIdx;
-                                  const isSubSelected = categoryId === sub.id;
-
-                                  return (
-                                    <div
-                                      key={sub.id}
-                                      style={{
-                                        padding: '0.4rem 0.6rem 0.4rem 1.6rem',
-                                        fontSize: '0.8125rem',
-                                        borderRadius: 'var(--radius-sm)',
-                                        cursor: 'pointer',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        color: isSubActive ? 'var(--text-primary)' : 'var(--text-secondary)',
-                                        backgroundColor: isSubActive
-                                          ? 'rgba(79, 70, 229, 0.22)'
-                                          : isSubSelected
-                                            ? 'rgba(79, 70, 229, 0.12)'
-                                            : 'transparent',
-                                        outline: isSubActive ? '1px solid var(--brand-primary)' : 'none',
-                                        transition: 'background-color 0.12s ease, color 0.12s ease',
-                                      }}
-                                      onMouseEnter={() => setCategorySelectedIndex(subFlatIdx)}
-                                      onMouseDown={e => {
-                                        e.preventDefault();
-                                        setCategoryId(sub.id);
-                                        setCategorySearch('');
-                                        setCategoryDropdownOpen(false);
-                                      }}
-                                    >
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                        <span
-                                          style={{
-                                            width: '6px',
-                                            height: '6px',
-                                            borderRadius: '50%',
-                                            backgroundColor: sub.color || parent.color || '#6B7280',
-                                            opacity: 0.8,
-                                            flexShrink: 0,
-                                          }}
-                                        />
-                                        <span>{sub.name}</span>
-                                        {categorySearch && (
-                                          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginLeft: '0.25rem' }}>
-                                            ({parent.name})
-                                          </span>
-                                        )}
-                                      </div>
-                                      {isSubSelected && <Check size={14} style={{ color: 'var(--brand-primary)' }} />}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            );
-                          });
-                        })()}
-
-                        {/* Add Category Action button at bottom of dropdown */}
-                        <div
-                          style={{
-                            marginTop: '0.35rem',
-                            paddingTop: '0.35rem',
-                            borderTop: '1px solid var(--border-color)',
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className="btn-ghost"
-                            onMouseDown={e => {
-                              e.preventDefault();
-                              setCategoryDropdownOpen(false);
-                              openCategoryModal(
-                                type === 'income' ? 'income' : 'expense',
-                                undefined,
-                                categorySearch.trim(),
-                                false,
-                                newCat => {
-                                  fetch('/api/categories')
-                                    .then(r => r.json())
-                                    .then(d => {
-                                      if (d.tree) setCategoryTree(d.tree);
-                                      if (newCat?.id) setCategoryId(newCat.id);
-                                    });
-                                }
-                              );
-                            }}
-                            style={{
-                              width: '100%',
-                              padding: '0.45rem 0.6rem',
-                              fontSize: '0.8125rem',
-                              color: 'var(--brand-primary)',
-                              fontWeight: 600,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '0.375rem',
-                              borderRadius: 'var(--radius-sm)',
-                              backgroundColor: 'rgba(79, 70, 229, 0.08)',
-                              cursor: 'pointer',
-                              border: 'none',
-                            }}
-                          >
-                            <Plus size={14} />
-                            {categorySearch.trim()
-                              ? `Create "${categorySearch.trim()}" as Category...`
-                              : '+ Add New Category / Subcategory'}
+                      <OptionList
+                        id="tx-category-list"
+                        label="Categories"
+                        anchor={categoryRef}
+                        options={categoryListOptions}
+                        active={categorySelectedIndex}
+                        onActive={setCategorySelectedIndex}
+                        onClose={() => setCategoryDropdownOpen(false)}
+                        empty={<>No category matches “{categorySearch}”.</>}
+                        footer={
+                          <button type="button" className="menu-item option-list-foot" onMouseDown={e => { e.preventDefault(); addCategory(); }}>
+                            <Plus size={14} aria-hidden /> {categorySearch.trim() ? `Create “${categorySearch.trim()}”` : 'New category'}
                           </button>
-                        </div>
-                      </div>
+                        }
+                      />
                     )}
                   </div>
-                </div>
+                )}
+              </div>
+
+              {showSplits && (
+                <fieldset className="form-section">
+                  <legend className="sr-only">Split between categories</legend>
+                  <div className="spread">
+                    <span className="form-label">Split between categories</span>
+                    <button type="button" className="link small" onClick={() => setShowSplits(false)}>Don’t split</button>
+                  </div>
+                  {splits.map((split, idx) => (
+                    <div key={idx} className="cluster" style={{ flexWrap: 'nowrap' }}>
+                      <select className="form-select" aria-label={`Category of split ${idx + 1}`} style={{ flex: 2, minWidth: 0 }} value={split.categoryId} onChange={e => handleSplitChange(idx, 'categoryId', e.target.value)}>
+                        <option value="">Category</option>
+                        {categoryTree.map(cat => (
+                          <optgroup key={cat.id} label={cat.name}>
+                            <option value={cat.id}>{cat.name}</option>
+                            {cat.subcategories?.map(sub => <option key={sub.id} value={sub.id}>{sub.name}</option>)}
+                          </optgroup>
+                        ))}
+                      </select>
+                      <input type="text" inputMode="decimal" className="form-input num" aria-label={`Amount of split ${idx + 1}`} style={{ flex: 1, minWidth: 0 }} value={split.amountStr} onChange={e => handleSplitChange(idx, 'amountStr', e.target.value)} placeholder="Amount" />
+                      {splits.length > 2 && (
+                        <button type="button" className="btn-icon" aria-label={`Remove split ${idx + 1}`} onClick={() => handleRemoveSplit(idx)}><Trash2 size={16} /></button>
+                      )}
+                    </div>
+                  ))}
+                  <div className="spread">
+                    <button type="button" className="link small" onClick={handleAddSplit}>Add another split</button>
+                    {total > 0 && (
+                      <span className={`small num ${unsplit === 0 ? 'muted' : 'warn'}`} role="status">
+                        {unsplit === 0 ? 'Adds up to the total' : unsplit > 0 ? `${formatMoney(unsplit)} left to split` : `${formatMoney(-unsplit)} too much`}
+                      </span>
+                    )}
+                  </div>
+                </fieldset>
               )}
             </>
           )}
 
-          {/* Splits Form */}
-          {showSplits && type !== 'transfer' && (
-            <div
-              style={{
-                backgroundColor: 'var(--bg-subtle)',
-                padding: '0.75rem',
-                borderRadius: 'var(--radius-md)',
-                marginBottom: '1rem',
-              }}
+          <div className={type === 'transfer' ? undefined : 'form-row form-row-stack'}>
+            {type !== 'transfer' && (
+              <Field label="Account">
+                <select className="form-select" value={accountId} onChange={e => setAccountId(e.target.value)}>{accountOptions}</select>
+              </Field>
+            )}
+            <Field
+              label="Date"
+              action={
+                <span className="cluster small" style={{ gap: '0.625rem' }}>
+                  <button type="button" className="link" onClick={setDateToday}>Today</button>
+                  <button type="button" className="link" onClick={setDateYesterday}>Yesterday</button>
+                </span>
+              }
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                <span style={{ fontSize: '0.75rem', fontWeight: 600 }}>SPLIT AMOUNTS</span>
-                <button
-                  type="button"
-                  onClick={() => setShowSplits(false)}
-                  style={{ fontSize: '0.75rem', color: 'var(--text-muted)', background: 'none', border: 'none', cursor: 'pointer' }}
-                >
-                  Cancel Split
-                </button>
-              </div>
-              {splits.map((split, idx) => (
-                <div key={idx} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem' }}>
-                  <select
-                    className="form-select"
-                    value={split.categoryId}
-                    onChange={e => handleSplitChange(idx, 'categoryId', e.target.value)}
-                    style={{ flex: 2 }}
-                  >
-                    <option value="">Category</option>
-                    {categoryTree.map(cat => (
-                      <optgroup key={cat.id} label={cat.name}>
-                        <option value={cat.id}>{cat.name}</option>
-                        {cat.subcategories?.map(sub => (
-                          <option key={sub.id} value={sub.id}>
-                            {sub.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={split.amountStr}
-                    onChange={e => handleSplitChange(idx, 'amountStr', e.target.value)}
-                    placeholder="Amount"
-                    style={{ flex: 1 }}
-                  />
-                  {splits.length > 2 && (
-                    <button
-                      className="btn-icon"
-                      onClick={() => handleRemoveSplit(idx)}
-                      style={{ color: 'var(--color-expense)' }}
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  )}
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={handleAddSplit}
-                style={{ fontSize: '0.75rem', color: 'var(--brand-primary)', display: 'flex', alignItems: 'center', gap: '0.25rem', background: 'none', border: 'none', cursor: 'pointer' }}
-              >
-                <Plus size={12} /> Add another split
-              </button>
-            </div>
-          )}
+              <ModernDatePicker value={date} onChange={setDate} required />
+            </Field>
+          </div>
 
-          {/* Date & Modern Date Picker */}
-          <div className="form-row" style={{ marginBottom: '1rem' }}>
-            <div className="form-group">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
-                <label className="form-label" style={{ marginBottom: 0 }}>
-                  DATE
-                </label>
-                <div style={{ display: 'flex', gap: '4px' }}>
-                  <button
-                    type="button"
-                    onClick={setDateToday}
-                    style={{
-                      padding: '2px 6px',
-                      fontSize: '0.6875rem',
-                      background: 'var(--bg-subtle)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 'var(--radius-sm)',
-                      color: 'var(--text-secondary)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    onClick={setDateYesterday}
-                    style={{
-                      padding: '2px 6px',
-                      fontSize: '0.6875rem',
-                      background: 'var(--bg-subtle)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 'var(--radius-sm)',
-                      color: 'var(--text-secondary)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Yesterday
-                  </button>
-                </div>
-              </div>
-              <ModernDatePicker
-                value={date}
-                onChange={setDate}
-                placeholder="Transaction date"
-                placement="top"
-                required
+          <div className="form-group">
+            <div className="spread">
+              <label className="form-label" htmlFor="tx-tags">Tags</label>
+              <button type="button" className="link small" onClick={() => { setManageInitialTab('tags'); setShowManageModal(true); }}>Manage</button>
+            </div>
+            <div ref={tagRef} className="form-input tag-input">
+              {selectedTags.map(tag => (
+                <span key={tag.name} className="tag-chip">
+                  <Dot color={tag.color} />
+                  {tag.name}
+                  <button type="button" className="tag-chip-remove" aria-label={`Remove tag ${tag.name}`} onClick={() => handleRemoveTag(tag.name)}><X size={12} /></button>
+                </span>
+              ))}
+              <input
+                id="tx-tags"
+                type="text"
+                {...comboProps('tx-tags', tagDropdownOpen, tagSelectedIndex)}
+                value={tagInput}
+                onChange={e => { setTagInput(e.target.value); setTagDropdownOpen(true); }}
+                onClick={() => setTagDropdownOpen(true)}
+                onKeyDown={e => {
+                  if (listKeys(e, { open: tagDropdownOpen, setOpen: setTagDropdownOpen, options: tagListOptions, index: tagSelectedIndex, setIndex: setTagSelectedIndex })) return;
+                  if (e.key === 'Enter' && tagInput.trim() && !e.metaKey && !e.ctrlKey) {
+                    e.preventDefault();
+                    handleCreateAndAddTag(tagInput);
+                  } else if (e.key === 'Backspace' && !tagInput && selectedTags.length > 0) {
+                    handleRemoveTag(selectedTags[selectedTags.length - 1].name);
+                  }
+                }}
+                placeholder={selectedTags.length === 0 ? 'Search or add' : ''}
               />
             </div>
-
-            {/* Tags Combobox with Chips & Color Dots */}
-            <div className="form-group" ref={tagRef} style={{ position: 'relative' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.375rem' }}>
-                <label className="form-label" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <TagIcon size={12} /> TAGS
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setManageInitialTab('tags');
-                    setShowManageModal(true);
-                  }}
-                  style={{
-                    fontSize: '0.7rem',
-                    color: 'var(--text-muted)',
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '2px',
-                  }}
-                  title="Manage Tags"
-                >
-                  <Settings2 size={11} /> Manage
-                </button>
-              </div>
-
-              {/* Tag Input and Chips container */}
-              <div
-                style={{
-                  minHeight: '40px',
-                  backgroundColor: 'var(--bg-surface)',
-                  border: '1px solid var(--border-default)',
-                  borderRadius: 'var(--radius-md)',
-                  padding: '4px 8px',
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  gap: '4px',
-                }}
-              >
-                {selectedTags.map(tag => (
-                  <span key={tag.name} className="tag-chip">
-                    <span className="tag-chip-dot" style={{ backgroundColor: tag.color || '#3B82F6' }} />
-                    #{tag.name}
-                    <button
-                      type="button"
-                      className="tag-chip-remove"
-                      onClick={() => handleRemoveTag(tag.name)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-                <input
-                  type="text"
-                  value={tagInput}
-                  onChange={e => {
-                    setTagInput(e.target.value);
-                    setTagDropdownOpen(true);
-                  }}
-                  onFocus={() => setTagDropdownOpen(true)}
-                  onKeyDown={e => {
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault();
-                      if (!tagDropdownOpen) {
-                        setTagDropdownOpen(true);
-                      } else {
-                        setTagSelectedIndex(i => Math.min(i + 1, tagOptions.length - 1));
-                      }
-                    } else if (e.key === 'ArrowUp') {
-                      e.preventDefault();
-                      if (!tagDropdownOpen) {
-                        setTagDropdownOpen(true);
-                      } else {
-                        setTagSelectedIndex(i => Math.max(i - 1, 0));
-                      }
-                    } else if (e.key === 'Escape') {
-                      setTagDropdownOpen(false);
-                    } else if (e.key === 'Enter') {
-                      e.preventDefault();
-                      if (tagDropdownOpen && tagOptions.length > 0 && tagSelectedIndex >= 0 && tagSelectedIndex < tagOptions.length) {
-                        const opt = tagOptions[tagSelectedIndex];
-                        if (opt.type === 'create') {
-                          handleCreateAndAddTag(opt.name);
-                        } else if (opt.tag) {
-                          handleAddTag(opt.tag);
-                        }
-                      } else if (tagInput.trim()) {
-                        handleCreateAndAddTag(tagInput);
-                      }
-                    } else if (e.key === 'Backspace' && !tagInput && selectedTags.length > 0) {
-                      handleRemoveTag(selectedTags[selectedTags.length - 1].name);
-                    }
-                  }}
-                  placeholder={selectedTags.length === 0 ? 'Type tag or enter...' : '+ Add'}
-                  style={{
-                    border: 'none',
-                    outline: 'none',
-                    background: 'transparent',
-                    fontSize: '0.8125rem',
-                    color: 'var(--text-primary)',
-                    minWidth: '70px',
-                    flex: 1,
-                    padding: '4px 2px',
-                  }}
-                />
-              </div>
-
-              {/* Tag Dropdown */}
-              {tagDropdownOpen && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: '100%',
-                    left: 0,
-                    right: 0,
-                    backgroundColor: 'var(--bg-surface)',
-                    border: '1px solid var(--border-default)',
-                    borderRadius: 'var(--radius-md)',
-                    boxShadow: '0 8px 24px rgba(0,0,0,0.3)',
-                    zIndex: 50,
-                    maxHeight: '160px',
-                    overflowY: 'auto',
-                    marginTop: '4px',
-                  }}
-                >
-                  {tagOptions.length === 0 ? (
-                    <div style={{ padding: '0.6rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                      No more tags. Type to create new.
-                    </div>
-                  ) : (
-                    tagOptions.map((opt, idx) => {
-                      const isHighlighted = idx === tagSelectedIndex;
-                      if (opt.type === 'create') {
-                        return (
-                          <div
-                            key="create-tag"
-                            style={{
-                              padding: '0.5rem 0.75rem',
-                              fontSize: '0.8rem',
-                              color: 'var(--brand-primary)',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '0.5rem',
-                              backgroundColor: isHighlighted ? 'rgba(59, 130, 246, 0.18)' : 'rgba(59, 130, 246, 0.08)',
-                              borderBottom: availableTags.length > 0 ? '1px solid var(--border-subtle)' : 'none',
-                              outline: isHighlighted ? '1px solid var(--brand-primary)' : 'none',
-                            }}
-                            onMouseEnter={() => setTagSelectedIndex(idx)}
-                            onMouseDown={e => {
-                              e.preventDefault();
-                              handleCreateAndAddTag(opt.name);
-                            }}
-                          >
-                            <Plus size={14} /> Create tag &ldquo;<strong>#{opt.name}</strong>&rdquo;
-                          </div>
-                        );
-                      }
-                      const tag = opt.tag!;
-                      return (
-                        <div
-                          key={tag.id}
-                          style={{
-                            padding: '0.5rem 0.75rem',
-                            fontSize: '0.8125rem',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '0.5rem',
-                            color: 'var(--text-primary)',
-                            backgroundColor: isHighlighted ? 'var(--bg-subtle)' : 'transparent',
-                            outline: isHighlighted ? '1px solid var(--border-default)' : 'none',
-                          }}
-                          onMouseEnter={() => setTagSelectedIndex(idx)}
-                          onMouseDown={e => {
-                            e.preventDefault();
-                            handleAddTag(tag);
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: '8px',
-                              height: '8px',
-                              borderRadius: '50%',
-                              backgroundColor: tag.color || '#3B82F6',
-                            }}
-                          />
-                          <span>#{tag.name}</span>
-                          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginLeft: 'auto' }}>
-                            ({tag.transaction_count || 0})
-                          </span>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Notes */}
-          <div className="form-group notes-group" style={{ marginBottom: '1.5rem' }}>
-            <label className="form-label">NOTES (OPTIONAL)</label>
-            <input
-              type="text"
-              className="form-input"
-              value={notes}
-              onChange={e => setNotes(e.target.value)}
-              placeholder="Add any extra details..."
-            />
-          </div>
-
-          {/* Action Buttons */}
-          <div className="actions-row" style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-            <button className="btn-secondary" onClick={closeTransactionModal} disabled={loading}>
-              Cancel
-            </button>
-            {!editingTransaction && (
-              <button
-                className="btn-secondary"
-                type="button"
-                onClick={() => handleSubmit(false, true)}
-                disabled={loading}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  borderColor: 'rgba(79, 70, 229, 0.4)',
-                  color: 'var(--brand-primary)',
-                  fontWeight: 600,
-                }}
-                title="Save this transaction and keep the modal open with the same date for entering another"
-              >
-                <Plus size={15} /> Save & Add Another
-              </button>
+            {tagDropdownOpen && (
+              <OptionList id="tx-tags-list" label="Tags" anchor={tagRef} options={tagListOptions} active={tagSelectedIndex} onActive={setTagSelectedIndex} onClose={() => setTagDropdownOpen(false)} empty="Type a name to create a tag." />
             )}
-            <button className="btn-primary" onClick={() => handleSubmit(false, false)} disabled={loading}>
-              {loading
-                ? (editingTransaction ? 'Updating...' : 'Saving...')
-                : (editingTransaction ? 'Update Transaction' : 'Save Transaction')}
-            </button>
           </div>
-        </div>
-      </div>
 
-      {/* Payee & Tag Manager Modal */}
+          <Field label="Notes">
+            <input type="text" className="form-input" value={notes} onChange={e => setNotes(e.target.value)} />
+          </Field>
+        </div>
+      </Modal>
+
       <PayeeTagManagerModal
         isOpen={showManageModal}
         onClose={() => setShowManageModal(false)}

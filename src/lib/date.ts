@@ -20,6 +20,13 @@ export function toMonthKey(date: Date): string {
 }
 
 /**
+ * The YYYY-MM-DD of a Date by local time, for the same reason.
+ */
+export function toDateKey(date: Date): string {
+  return `${toMonthKey(date)}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/**
  * Parses any date string (YYYY-MM-DD or ISO timestamp) into year, month (1-indexed), day
  */
 export function parseDateParts(dateStr?: string | null): { year: number; month: number; day: number } | null {
@@ -144,4 +151,26 @@ export function parseDMYToISO(dmyStr: string): string | null {
 
   const yyyy = year < 100 ? (year > 50 ? 1900 + year : 2000 + year) : year;
   return `${yyyy.toString()}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`;
+}
+
+/**
+ * Whole days from today to a date, by the calendar: 0 today, 1 tomorrow, -3 three days ago.
+ */
+export function daysUntil(dateStr?: string | null, today: Date = new Date()): number | null {
+  const date = parseDateParts(dateStr);
+  if (!date) return null;
+  const from = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  return Math.round((Date.UTC(date.year, date.month - 1, date.day) - from) / 86_400_000);
+}
+
+/**
+ * Formats a due date the way people say it: "Today", "Tomorrow", "In 5 days", "3 days late", otherwise "8 Sep 2026".
+ */
+export function formatDue(dateStr?: string | null, today: Date = new Date()): string {
+  const days = daysUntil(dateStr, today);
+  if (days === null) return 'No date';
+  if (days === 0) return 'Today';
+  if (days === 1) return 'Tomorrow';
+  if (days < 0) return `${-days} day${days === -1 ? '' : 's'} late`;
+  return days <= 14 ? `In ${days} days` : formatDateWords(dateStr);
 }

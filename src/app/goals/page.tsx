@@ -1,19 +1,28 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { CheckCircle2, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { MoneyDisplay } from '@/components/MoneyDisplay';
-import { Plus, Target, Calendar, CheckCircle2, TrendingUp, X, Edit2, Trash2, ArrowDownLeft, AlertCircle } from 'lucide-react';
+import { Rolling } from '@/components/motion';
 import { ModernDatePicker } from '@/components/ModernDatePicker';
-import { formatDateDMY } from '@/lib/date';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { EmptyState, Field, Figure, Figures, LoadFailed, Modal, MoneyInput, PageHeader, PageSkeleton, Panel, RowMenu } from '@/components/ui';
+import { daysUntil, formatDateWords, toDateKey } from '@/lib/date';
+import { formatMoney, formatWhole } from '@/lib/money';
 import { formatIndianNumberString, parseIndianNumber } from '@/lib/amount-evaluator';
+
+const inSixMonths = () => {
+  const now = new Date();
+  // The last day of the month six months from now
+  return toDateKey(new Date(now.getFullYear(), now.getMonth() + 7, 0));
+};
 
 export default function GoalsPage() {
   const { showToast, refreshKey, triggerRefresh, startAsyncOp, stopAsyncOp } = useApp();
   const [goals, setGoals] = useState<any[]>([]);
   const [accounts, setAccounts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
 
   // Deletion confirm state
   const [goalToDelete, setGoalToDelete] = useState<{ id: string; name: string } | null>(null);
@@ -24,7 +33,7 @@ export default function GoalsPage() {
   const [name, setName] = useState('');
   const [targetAmountStr, setTargetAmountStr] = useState('');
   const [currentAmountStr, setCurrentAmountStr] = useState('0');
-  const [targetDate, setTargetDate] = useState('2027-06-30');
+  const [targetDate, setTargetDate] = useState(inSixMonths);
   const [notes, setNotes] = useState('');
 
   // Contribution Modal
@@ -41,9 +50,12 @@ export default function GoalsPage() {
   const [editNotes, setEditNotes] = useState('');
 
   const loadData = () => {
-    setLoading(true);
     Promise.all([
-      fetch('/api/goals').then(r => r.json()),
+      fetch('/api/goals').then(async r => {
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error);
+        return d;
+      }),
       fetch('/api/accounts').then(r => r.json()),
     ]).then(([goalsData, accsData]) => {
       setGoals(goalsData.goals || []);
@@ -51,7 +63,10 @@ export default function GoalsPage() {
       setAccounts(accList);
       const defaultAcc = accList.find((a: any) => a.is_default) || accList[0];
       if (defaultAcc) setSourceAccountId(defaultAcc.id);
-      setLoading(false);
+      setStatus('ready');
+    }).catch(err => {
+      console.error(err);
+      setStatus(current => (current === 'ready' ? current : 'failed'));
     });
   };
 
@@ -95,7 +110,7 @@ export default function GoalsPage() {
       };
 
       setGoals(prev => [createdGoal, ...prev]);
-      showToast('Savings goal created!');
+      showToast('Goal added');
       setIsOpen(false);
       setName('');
       setTargetAmountStr('');
@@ -133,8 +148,8 @@ export default function GoalsPage() {
 
       showToast(
         sourceAccountId
-          ? 'Goal contribution saved & transaction recorded!'
-          : 'Goal contribution recorded!'
+          ? 'Added to the goal and recorded as a transaction'
+          : 'Added to the goal'
       );
       setGoals(prev => prev.map(g => {
         if (g.id === contributeGoal.id) {
@@ -191,7 +206,7 @@ export default function GoalsPage() {
       });
       if (!res.ok) throw new Error('Failed to update goal');
 
-      showToast('Goal updated successfully!');
+      showToast('Goal updated');
       setGoals(prev => prev.map(g => {
         if (g.id === editGoal.id) {
           return {
@@ -217,10 +232,6 @@ export default function GoalsPage() {
     }
   };
 
-  const handleDeleteGoal = (id: string, name: string) => {
-    setGoalToDelete({ id, name });
-  };
-
   const confirmDeleteGoal = async () => {
     if (!goalToDelete) return;
     setDeletingGoal(true);
@@ -229,7 +240,7 @@ export default function GoalsPage() {
       const res = await fetch(`/api/goals?id=${goalToDelete.id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error();
       setGoals(prev => prev.filter(g => g.id !== goalToDelete.id));
-      showToast(`Goal "${goalToDelete.name}" deleted`);
+      showToast(`${goalToDelete.name} deleted`);
       triggerRefresh();
       loadData();
     } catch {
@@ -241,365 +252,168 @@ export default function GoalsPage() {
     }
   };
 
+  if (status === 'loading') return <PageSkeleton label="Loading goals" />;
+  if (status === 'failed') return <LoadFailed what="Your goals" />;
+
+  const reached = (goal: any) => goal.percent >= 100;
+  // Still saving first, then the nearest date
+  const sorted = [...goals].sort((a, b) => Number(reached(a)) - Number(reached(b)) || String(a.target_date).localeCompare(String(b.target_date)));
+  const open = goals.filter(goal => !reached(goal));
+
+  const add = <button type="button" className="btn-primary" onClick={() => setIsOpen(true)}><Plus size={16} aria-hidden /> Add goal</button>;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em' }}>Savings Goals</h1>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-            Plan major milestones, contribute directly from your accounts, and track your progress.
-          </p>
+    <>
+      <PageHeader title="Goals" description="What you are saving for, and what each month needs to put aside.">{goals.length > 0 && add}</PageHeader>
+
+      {goals.length === 0 ? (
+        <Panel flush>
+          <EmptyState title="No goals yet" action={add}>
+            Name something you are saving for, with an amount and a date. The monthly figure is worked out from those.
+          </EmptyState>
+        </Panel>
+      ) : (
+        <div className="stack stack-lg">
+          <Figures>
+            <Figure label="Saved so far"><MoneyDisplay amount={goals.reduce((sum, goal) => sum + goal.current_amount, 0)} whole /></Figure>
+            <Figure label="Still to save"><MoneyDisplay amount={open.reduce((sum, goal) => sum + Math.max(0, goal.target_amount - goal.current_amount), 0)} whole /></Figure>
+            <Figure label="Needed each month"><MoneyDisplay amount={open.reduce((sum, goal) => sum + (goal.calculatedMonthlyTarget || 0), 0)} whole /></Figure>
+          </Figures>
+
+            <div className="goal-tiles">
+              {sorted.map(goal => {
+                const late = !reached(goal) && (daysUntil(goal.target_date) ?? 0) < 0;
+                return (
+                  <article key={goal.id} className={`goal-tile ${reached(goal) ? 'is-reached' : ''}`} style={{ '--fill': `${Math.min(100, goal.percent)}%` } as React.CSSProperties}>
+                    <div className="goal-level" role="progressbar" aria-label={`${goal.name} saved`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, goal.percent)} />
+                    <div>
+                      <h2>{goal.name}</h2>
+                      <p className="secondary">
+                        {goal.target_date && <span className={late ? 'warn strong' : ''}>{late ? 'Was due' : 'By'} {formatDateWords(goal.target_date)}</span>}
+                      </p>
+                      {goal.notes && <p className="secondary small">{goal.notes}</p>}
+                    </div>
+                    <div className="goal-percent num"><Rolling text={`${goal.percent}%`} /></div>
+                    <div>
+                      <div className="num"><span className="strong">{formatWhole(goal.current_amount)}</span> <span className="secondary">of {formatWhole(goal.target_amount)}</span></div>
+                      <div className="secondary num">{reached(goal) ? <span className="cluster"><CheckCircle2 size={16} aria-hidden /> Reached</span> : <>{formatWhole(goal.calculatedMonthlyTarget || 0)} a month needed</>}</div>
+                    </div>
+                    <div className="cluster goal-actions">
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => {
+                        setContributeGoal(goal);
+                        setContribStr('');
+                        const def = accounts.find(a => a.is_default) || accounts[0];
+                        if (def) setSourceAccountId(def.id);
+                      }}
+                    >
+                      Add money
+                    </button>
+                    <RowMenu
+                      label={`More for ${goal.name}`}
+                      items={[
+                        { label: 'Edit', icon: Pencil, onSelect: () => openEditModal(goal) },
+                        { label: 'Delete', icon: Trash2, danger: true, onSelect: () => setGoalToDelete({ id: goal.id, name: goal.name }) },
+                      ]}
+                    />
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
         </div>
+      )}
 
-        <button className="btn-primary" onClick={() => setIsOpen(true)}>
-          <Plus size={16} /> New Goal
-        </button>
-      </div>
-
-      {/* Goals Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.25rem' }}>
-        {goals.map(g => (
-          <div key={g.id} className="card card-interactive" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: '1.1rem' }}>{g.name}</div>
-                {g.notes && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>{g.notes}</div>}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <button
-                  className="btn-icon"
-                  onClick={() => openEditModal(g)}
-                  title="Edit Goal & Opening Balance"
-                  style={{ padding: '4px', color: 'var(--text-muted)' }}
-                >
-                  <Edit2 size={14} />
-                </button>
-                <button
-                  className="btn-icon"
-                  onClick={() => handleDeleteGoal(g.id, g.name)}
-                  title="Delete Goal"
-                  style={{ padding: '4px', color: 'var(--text-muted)' }}
-                >
-                  <Trash2 size={14} />
-                </button>
-                <div
-                  style={{
-                    fontSize: '0.875rem',
-                    fontWeight: 700,
-                    color: g.percent >= 100 ? 'var(--color-income)' : 'var(--brand-primary)',
-                    backgroundColor: 'var(--bg-subtle)',
-                    padding: '0.2rem 0.5rem',
-                    borderRadius: 'var(--radius-md)',
-                  }}
-                >
-                  {g.percent}%
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '0.4rem' }}>
-                <MoneyDisplay amount={g.current_amount} size="lg" weight="bold" />
-                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                  Target: ₹{Math.round(g.target_amount / 100).toLocaleString('en-IN')}
-                </span>
-              </div>
-
-              <div className="progress-bar-bg" style={{ height: '8px' }}>
-                <div
-                  className="progress-bar-fill"
-                  style={{
-                    width: `${Math.min(g.percent, 100)}%`,
-                    backgroundColor: g.percent >= 100 ? 'var(--color-income)' : 'var(--brand-primary)',
-                  }}
-                />
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: '0.5rem',
-                backgroundColor: 'var(--bg-subtle)',
-                padding: '0.75rem',
-                borderRadius: 'var(--radius-md)',
-                fontSize: '0.75rem',
-              }}
-            >
-              <div>
-                <div style={{ color: 'var(--text-muted)' }}>TARGET DATE</div>
-                <div style={{ fontWeight: 600 }}>{formatDateDMY(g.target_date)}</div>
-              </div>
-              <div>
-                <div style={{ color: 'var(--text-muted)' }}>MONTHLY TARGET</div>
-                <div style={{ fontWeight: 600 }}>
-                  ₹{Math.round(g.calculatedMonthlyTarget / 100).toLocaleString('en-IN')}/mo
-                </div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border-default)', paddingTop: '0.75rem' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                Remaining: ₹{Math.max(0, Math.round((g.target_amount - g.current_amount) / 100)).toLocaleString('en-IN')}
-              </span>
-              <button
-                className="btn-primary"
-                onClick={() => {
-                  setContributeGoal(g);
-                  setContribStr('');
-                  const def = accounts.find(a => a.is_default) || accounts[0];
-                  if (def) setSourceAccountId(def.id);
-                }}
-                style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
-              >
-                <ArrowDownLeft size={14} /> Contribute
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* New Goal Modal */}
       {isOpen && (
-        <div className="modal-overlay" onClick={() => setIsOpen(false)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px', padding: '1.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>Create Savings Goal</h2>
-              <button className="btn-icon" onClick={() => setIsOpen(false)}>
-                <X size={18} />
-              </button>
+        <Modal
+          title="Add goal"
+          onClose={() => setIsOpen(false)}
+          onSubmit={handleCreate}
+          footer={
+            <>
+              <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>Cancel</button>
+              <button type="submit" className="btn-primary">Add goal</button>
+            </>
+          }
+        >
+          <div className="form">
+            <Field label="Name"><input type="text" required autoFocus placeholder="Emergency fund" className="form-input" value={name} onChange={e => setName(e.target.value)} /></Field>
+            <div className="form-row">
+              <Field label="Target"><MoneyInput required placeholder="1,50,000" value={targetAmountStr} onValue={setTargetAmountStr} /></Field>
+              <Field label="Saved already"><MoneyInput value={currentAmountStr} onValue={setCurrentAmountStr} /></Field>
             </div>
-
-            <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div className="form-group">
-                <label className="form-label">GOAL NAME *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. MacBook Pro, Emergency Fund, Bali Vacation"
-                  className="form-input"
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                />
-              </div>
-
-              <div className="form-row">
-                <div className="form-group">
-                  <label className="form-label">TARGET AMOUNT (₹) *</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    placeholder="1,50,000"
-                    className="form-input"
-                    value={targetAmountStr}
-                    onChange={e => setTargetAmountStr(formatIndianNumberString(e.target.value))}
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">INITIAL SAVED (₹)</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    className="form-input"
-                    value={currentAmountStr}
-                    onChange={e => setCurrentAmountStr(formatIndianNumberString(e.target.value))}
-                  />
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">TARGET DATE *</label>
-                <ModernDatePicker
-                  value={targetDate}
-                  onChange={setTargetDate}
-                  placeholder="Select target date"
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">NOTES</label>
-                <input
-                  type="text"
-                  placeholder="Optional motivation or notes"
-                  className="form-input"
-                  value={notes}
-                  onChange={e => setNotes(e.target.value)}
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button type="button" className="btn-secondary" onClick={() => setIsOpen(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary">
-                  Create Goal
-                </button>
-              </div>
-            </form>
+            <Field label="By"><ModernDatePicker value={targetDate} onChange={setTargetDate} required /></Field>
+            <Field label="Note (optional)"><input type="text" className="form-input" value={notes} onChange={e => setNotes(e.target.value)} /></Field>
           </div>
-        </div>
+        </Modal>
       )}
 
-      {/* Edit Goal Modal */}
       {editGoal && (
-        <div className="modal-overlay" onClick={() => setEditGoal(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px', padding: '1.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>Edit Goal: {editGoal.name}</h2>
-              <button className="btn-icon" onClick={() => setEditGoal(null)}>
-                <X size={18} />
-              </button>
+        <Modal
+          title="Edit goal"
+          onClose={() => setEditGoal(null)}
+          onSubmit={handleEditSubmit}
+          footer={
+            <>
+              <button type="button" className="btn-secondary" onClick={() => setEditGoal(null)}>Cancel</button>
+              <button type="submit" className="btn-primary">Save changes</button>
+            </>
+          }
+        >
+          <div className="form">
+            <Field label="Name"><input type="text" required className="form-input" value={editName} onChange={e => setEditName(e.target.value)} /></Field>
+            <div className="form-row">
+              <Field label="Target"><MoneyInput required value={editTargetAmountStr} onValue={setEditTargetAmountStr} /></Field>
+              <Field label="Saved so far"><MoneyInput required value={editCurrentAmountStr} onValue={setEditCurrentAmountStr} /></Field>
             </div>
-
-            <form onSubmit={handleEditSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div className="form-group">
-                <label className="form-label">GOAL NAME *</label>
-                <input
-                  type="text"
-                  required
-                  className="form-input"
-                  value={editName}
-                  onChange={e => setEditName(e.target.value)}
-                />
-              </div>
-
-              <div className="form-row">
-                <div className="form-group">
-                  <label className="form-label">CURRENT / OPENING BALANCE (₹) *</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    className="form-input"
-                    value={editCurrentAmountStr}
-                    onChange={e => setEditCurrentAmountStr(formatIndianNumberString(e.target.value))}
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">TARGET AMOUNT (₹) *</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    required
-                    className="form-input"
-                    value={editTargetAmountStr}
-                    onChange={e => setEditTargetAmountStr(formatIndianNumberString(e.target.value))}
-                  />
-                </div>
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">TARGET DATE *</label>
-                <ModernDatePicker
-                  value={editTargetDate}
-                  onChange={setEditTargetDate}
-                  placeholder="Select target date"
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">NOTES</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  value={editNotes}
-                  onChange={e => setEditNotes(e.target.value)}
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button type="button" className="btn-secondary" onClick={() => setEditGoal(null)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary">
-                  Save Changes
-                </button>
-              </div>
-            </form>
+            <Field label="By"><ModernDatePicker value={editTargetDate} onChange={setEditTargetDate} required /></Field>
+            <Field label="Note (optional)"><input type="text" className="form-input" value={editNotes} onChange={e => setEditNotes(e.target.value)} /></Field>
           </div>
-        </div>
+        </Modal>
       )}
 
-      {/* Contribution Modal with Account Selector */}
       {contributeGoal && (
-        <div className="modal-overlay" onClick={() => setContributeGoal(null)}>
-          <div className="modal-content" onClick={e => e.stopPropagation()} style={{ maxWidth: '440px', padding: '1.5rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-              <h2 style={{ fontSize: '1.125rem', fontWeight: 600 }}>Contribute to {contributeGoal.name}</h2>
-              <button className="btn-icon" onClick={() => setContributeGoal(null)}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleContribute} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div className="form-group">
-                <label className="form-label">CONTRIBUTION AMOUNT (₹) *</label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  autoFocus
-                  placeholder="e.g. 5,000"
-                  className="form-input"
-                  value={contribStr}
-                  onChange={e => setContribStr(formatIndianNumberString(e.target.value))}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">DEDUCT FROM ACCOUNT</label>
-                <select
-                  className="form-select"
-                  value={sourceAccountId}
-                  onChange={e => setSourceAccountId(e.target.value)}
-                >
-                  <option value="">Manual / Offline Cash (No account deduction)</option>
-                  {accounts.map(acc => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name} {acc.is_default ? '★ (Default)' : ''} (₹{(acc.current_balance / 100).toLocaleString('en-IN')})
-                    </option>
-                  ))}
-                </select>
-                <div style={{ fontSize: '0.725rem', color: 'var(--text-muted)', marginTop: '4px', lineHeight: 1.3 }}>
-                  {sourceAccountId
-                    ? '✓ Will automatically create a transaction and deduct this amount from the selected account.'
-                    : '• Manual progress adjustment without creating a bank transaction.'}
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
-                <button type="button" className="btn-secondary" onClick={() => setContributeGoal(null)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn-primary">
-                  Save Contribution
-                </button>
-              </div>
-            </form>
+        <Modal
+          title="Add money"
+          description={contributeGoal.name}
+          size="sm"
+          onClose={() => setContributeGoal(null)}
+          onSubmit={handleContribute}
+          footer={
+            <>
+              <button type="button" className="btn-secondary" onClick={() => setContributeGoal(null)}>Cancel</button>
+              <button type="submit" className="btn-primary">Add money</button>
+            </>
+          }
+        >
+          <div className="form">
+            <Field label="Amount"><MoneyInput large required autoFocus value={contribStr} onValue={setContribStr} /></Field>
+            <Field
+              label="From"
+              hint={sourceAccountId
+                ? 'A transaction is recorded and the amount comes out of this account.'
+                : 'Only the goal changes. No transaction is recorded.'}
+            >
+              <select className="form-select" value={sourceAccountId} onChange={e => setSourceAccountId(e.target.value)}>
+                <option value="">Outside Bagstack, no transaction</option>
+                {accounts.map(acc => <option key={acc.id} value={acc.id}>{acc.name}, {formatMoney(acc.current_balance, acc.currency)}</option>)}
+              </select>
+            </Field>
           </div>
-        </div>
+        </Modal>
       )}
 
       <ConfirmDialog
         isOpen={Boolean(goalToDelete)}
-        title="Delete Savings Goal"
-        message={`Are you sure you want to delete goal "${goalToDelete?.name}"?`}
-        details="Your tracked progress toward this goal will be removed. Associated account balances and ledger transactions will remain intact."
-        confirmText="Delete Goal"
-        cancelText="Keep Goal"
-        variant="danger"
+        title={`Delete ${goalToDelete?.name}?`}
+        message="Its progress is removed. Account balances and transactions stay as they are."
+        confirmText="Delete goal"
         isLoading={deletingGoal}
         onConfirm={confirmDeleteGoal}
         onCancel={() => setGoalToDelete(null)}
       />
-    </div>
+    </>
   );
 }

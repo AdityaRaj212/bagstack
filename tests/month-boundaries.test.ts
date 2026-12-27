@@ -59,7 +59,7 @@ describe("months in India's time zone", () => {
     service.createTransaction({ userId: 'u1', accountId, type: 'expense', amount: 100000, date: lastMonth });
     service.createTransaction({ userId: 'u1', accountId, type: 'expense', amount: 150000, date: thisMonth });
     expect(service.getDeterministicInsights('u1')).toContainEqual(
-      expect.objectContaining({ title: 'Spending Increased', description: 'You have spent ₹500 more this month than last month.' })
+      expect.objectContaining({ title: 'Spending is up', description: 'You have spent ₹500 more this month than last month.' })
     );
   });
 

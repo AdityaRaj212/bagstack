@@ -40,11 +40,14 @@
 ### 📱 Progressive Web App (PWA) Mobile Support
 - **Add to Home Screen**: Installable as a standalone app on iOS Safari and Android Chrome with custom app icons, zero browser address-bar distraction, and native mobile viewport handling.
 
-### 🎨 Theme-Adaptive Modern UI
-- **Pure Vanilla CSS Design System**: Lightweight, responsive interface using CSS tokens (`--bg-surface`, `--text-primary`, `--border-default`, etc.).
+### 🎨 Light and Dark Interface
+- **Pure Vanilla CSS Design System**: Lightweight, responsive interface using CSS tokens (`--bg-surface`, `--text-primary`, `--border-default`, etc.), with no animation library. Shared motion lives in `src/components/motion.tsx`.
+- **Self-playing demos**: The scenes on the landing page (`src/components/LandingDemo.tsx`) are drawn in code from the app's own parts, with made-up figures. They pause off screen, and don't start by themselves when the system asks for reduced motion.
 - **System Theme Adaptation**: Built-in `@media (prefers-color-scheme: dark)` and pre-hydration initialization to seamlessly adapt to system light or dark preferences without white flashes.
-- **Custom Modern Date Picker**: Custom calendar dropdown with quick presets (*Today*, *Tomorrow*, *+1 Week*, *+1 Month*) replacing browser native white inputs.
-- **Standard Warning Dialogs**: Smooth, glassmorphic confirmation modal safeguarding all destructive operations (account, profile, goal, and subscription deletions) and session sign-outs.
+- **Shared Components**: Dialogs, fields, menus, meters and page structure live in `src/components/ui.tsx`, charts in `src/components/charts.tsx`. New pages should use these.
+- **Date Picker**: Calendar with keyboard support and quick choices (*Today*, *Yesterday*, *In a week*, *In a month*).
+- **Confirmation Dialogs**: Deleting an account, profile, goal, budget, category, tag or subscription, and signing out, asks first.
+- **Help**: A form in the sidebar, the mobile menu, search and the homepage emails a problem, feature idea or question to `SUPPORT_EMAIL` (default: `SMTP_USER`), through the same mail settings as sign-in codes. It is rate limited and attaches no financial data.
 
 ### 🔐 Passwordless Authentication & Instant Demo Sandbox
 - **Email OTP Verification**: Cryptographic 6-digit one-time code sent via Gmail SMTP, stored as SHA-256 hashes with 10-minute expiration and rate limiting.

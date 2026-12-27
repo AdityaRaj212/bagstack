@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatDateDMY, formatDateWithWeekday, formatMonthYear, parseDMYToISO } from '../src/lib/date';
+import { daysUntil, formatDateDMY, formatDateWithWeekday, formatDue, formatMonthYear, parseDMYToISO, toDateKey } from '../src/lib/date';
 
 describe('date utilities', () => {
   it('formats YYYY-MM-DD into DD-MM-YYYY', () => {
@@ -31,5 +31,29 @@ describe('date utilities', () => {
   it('converts DD-MM-YYYY back to ISO YYYY-MM-DD', () => {
     expect(parseDMYToISO('08-09-2026')).toBe('2026-09-08');
     expect(parseDMYToISO('8/9/2026')).toBe('2026-09-08');
+  });
+
+  it('takes the calendar date where the user is, also just after midnight', () => {
+    expect(toDateKey(new Date(2026, 11, 5, 0, 10))).toBe('2026-12-05');
+    expect(toDateKey(new Date(2026, 11, 5, 23, 50))).toBe('2026-12-05');
+  });
+
+  it('counts days by the calendar, whatever the time of day', () => {
+    const lateEvening = new Date(2026, 1, 27, 23, 50);
+    expect(daysUntil('2026-02-27', lateEvening)).toBe(0);
+    expect(daysUntil('2026-02-28', lateEvening)).toBe(1);
+    expect(daysUntil('2026-03-01', lateEvening)).toBe(2);
+    expect(daysUntil('2026-02-24', lateEvening)).toBe(-3);
+    expect(daysUntil(null, lateEvening)).toBeNull();
+  });
+
+  it('says when something is due', () => {
+    const today = new Date(2026, 11, 5);
+    expect(formatDue('2026-12-05', today)).toBe('Today');
+    expect(formatDue('2026-12-06', today)).toBe('Tomorrow');
+    expect(formatDue('2026-12-10', today)).toBe('In 5 days');
+    expect(formatDue('2026-12-04', today)).toBe('1 day late');
+    expect(formatDue('2027-01-20', today)).toBe('20 Jan 2027');
+    expect(formatDue('', today)).toBe('No date');
   });
 });

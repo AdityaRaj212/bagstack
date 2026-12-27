@@ -449,6 +449,9 @@ export class FinanceService {
   }
 
   deleteTag(userId: string, id: string) {
+    const existing = this.db.prepare('SELECT id FROM tags WHERE id = ? AND user_id = ?').get(id, userId);
+    if (!existing) throw new Error('Tag not found');
+
     this.db.prepare('DELETE FROM transaction_tags WHERE tag_id = ?').run(id);
     this.db.prepare('DELETE FROM tags WHERE id = ? AND user_id = ?').run(id, userId);
     return { success: true };
@@ -2771,14 +2774,14 @@ export class FinanceService {
       if (diff > 0) {
         insights.push({
           type: 'warning',
-          title: 'Spending Increased',
+          title: 'Spending is up',
           description: `You have spent ₹${Math.round(absDiff / 100).toLocaleString('en-IN')} more this month than last month.`,
         });
       } else {
         insights.push({
           type: 'positive',
-          title: 'Spending Reduced',
-          description: `Great job! Your spending is ₹${Math.round(absDiff / 100).toLocaleString('en-IN')} lower than last month.`,
+          title: 'Spending is down',
+          description: `You have spent ₹${Math.round(absDiff / 100).toLocaleString('en-IN')} less this month than last month.`,
         });
       }
     }
@@ -2787,7 +2790,7 @@ export class FinanceService {
     if (currentMetrics.savingsRate > 20) {
       insights.push({
         type: 'positive',
-        title: 'Healthy Savings Rate',
+        title: 'Good savings rate',
         description: `Your savings rate is ${currentMetrics.savingsRate}% this month, exceeding the 20% benchmark.`,
       });
     }
@@ -2797,7 +2800,7 @@ export class FinanceService {
     if (topCats.length > 0) {
       insights.push({
         type: 'info',
-        title: 'Largest Expense Category',
+        title: 'Largest category',
         description: `${topCats[0].name} accounts for ${topCats[0].percentage}% of your total expenses this month.`,
       });
     }
@@ -2807,7 +2810,7 @@ export class FinanceService {
     if (subs.monthlyTotal > 0) {
       insights.push({
         type: 'info',
-        title: 'Recurring Subscriptions',
+        title: 'Subscriptions',
         description: `Active subscriptions cost ₹${Math.round(subs.monthlyTotal / 100).toLocaleString('en-IN')}/month (₹${Math.round(subs.annualTotal / 100).toLocaleString('en-IN')}/year).`,
       });
     }
@@ -2819,7 +2822,7 @@ export class FinanceService {
       if (card.utilizationRate > 30) {
         insights.push({
           type: 'warning',
-          title: 'High Credit Utilization',
+          title: 'High card balance',
           description: `${card.name} is at ${card.utilizationRate}% utilization (₹${Math.round(card.current_balance / 100).toLocaleString('en-IN')} of ₹${Math.round(card.credit_limit / 100).toLocaleString('en-IN')}). Aim to stay under 30%.`,
         });
       }
@@ -2831,7 +2834,7 @@ export class FinanceService {
     if (overspent.length > 0) {
       insights.push({
         type: 'warning',
-        title: 'Budget Limit Exceeded',
+        title: 'Over budget',
         description: `${overspent[0].category_name} has exceeded its budget by ₹${Math.round(Math.abs(overspent[0].remaining) / 100).toLocaleString('en-IN')}.`,
       });
     }
@@ -2843,14 +2846,14 @@ export class FinanceService {
     if (completedGoals.length > 0) {
       insights.push({
         type: 'positive',
-        title: 'Goal Achieved!',
-        description: `Congratulations! You reached 100% of your target for "${completedGoals[0].name}".`,
+        title: 'Goal reached',
+        description: `You have saved the full target for "${completedGoals[0].name}".`,
       });
     } else if (nearingGoals.length > 0) {
       insights.push({
         type: 'positive',
-        title: 'Goal In Reach',
-        description: `"${nearingGoals[0].name}" is ${nearingGoals[0].percent}% funded — almost there!`,
+        title: 'Goal nearly reached',
+        description: `"${nearingGoals[0].name}" is ${nearingGoals[0].percent}% funded.`,
       });
     }
 

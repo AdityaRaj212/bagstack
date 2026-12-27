@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState } from 'react';
-import { AlertTriangle, Loader2, Receipt, Sparkles } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import type { StatementProblem } from '@/lib/statements/errors';
 import type { AccountChoice, ParseOptions } from '@/lib/statements/types';
+import { Notice } from './ui';
 
 export interface StatementIssue {
   code: StatementProblem;
@@ -42,90 +43,62 @@ export const StatementPrompt: React.FC<StatementPromptProps> = ({ issue, busy, o
   };
 
   return (
-    <div
-      role="alert"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '0.7rem',
-        padding: '0.85rem 1rem',
-        borderRadius: 'var(--radius-md)',
-        border: '1px solid var(--border-default)',
-        backgroundColor: 'var(--bg-subtle)',
-        animation: 'fadeIn var(--transition-normal)',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', fontSize: '0.88rem', color: 'var(--text-primary)' }}>
-        <AlertTriangle size={16} style={{ color: 'var(--color-warning)', flexShrink: 0, marginTop: 2 }} />
-        <span>{issue.message}</span>
-      </div>
-
-      {(password || year) && (
-        <form onSubmit={submit} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <input
-            className="form-input"
-            aria-label={year ? 'Year the statement ends in' : 'PDF password'}
-            type={year ? 'text' : 'password'}
-            inputMode={year ? 'numeric' : undefined}
-            pattern={year ? '20[0-9]{2}' : undefined}
-            title={year ? 'Four digits, such as 2026' : undefined}
-            maxLength={year ? 4 : 128}
-            autoComplete="off"
-            autoFocus
-            value={value}
-            onChange={e => setValue(e.target.value)}
-            placeholder={year ? 'YYYY' : 'PDF password'}
-            style={{ flex: '1 1 180px', maxWidth: 280 }}
-          />
-          <button className="btn-primary" type="submit" disabled={busy || !value}>
-            {busy && <Loader2 size={16} className="animate-spin" />} {year ? 'Use this year' : 'Open statement'}
-          </button>
-        </form>
-      )}
-      {password && (
-        <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-          The email your bank sent it with usually explains the password. We use it once to open the file and never store it.
-        </p>
-      )}
-
-      {issue.accounts && (
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {issue.accounts.map((account, i) => (
-            <button key={i} className="btn-secondary" type="button" disabled={busy} onClick={() => onAnswer({ account: i })}>
-              {account.label} · {account.transactions} transaction{account.transactions === 1 ? '' : 's'}
+    <Notice tone="warning" role="alert" title={issue.message}>
+      <div className="stack" style={{ gap: '0.625rem', marginTop: '0.5rem' }}>
+        {(password || year) && (
+          <form onSubmit={submit} className="cluster">
+            <input
+              className="form-input"
+              aria-label={year ? 'Year the statement ends in' : 'PDF password'}
+              type={year ? 'text' : 'password'}
+              inputMode={year ? 'numeric' : undefined}
+              pattern={year ? '20[0-9]{2}' : undefined}
+              title={year ? 'Four digits, such as 2026' : undefined}
+              maxLength={year ? 4 : 128}
+              autoComplete="off"
+              autoFocus
+              value={value}
+              onChange={e => setValue(e.target.value)}
+              placeholder={year ? 'YYYY' : 'PDF password'}
+              style={{ flex: '1 1 180px', maxWidth: 280 }}
+            />
+            <button className="btn-primary" type="submit" disabled={busy || !value}>
+              {busy && <Loader2 size={16} className="animate-spin" aria-hidden />} {year ? 'Use this year' : 'Open statement'}
             </button>
-          ))}
-        </div>
-      )}
+          </form>
+        )}
+        {password && <p className="small">The email your bank sent it with usually explains the password. We use it once to open the file and never store it.</p>}
 
-      {receipt && (
-        <>
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <button className="btn-primary" type="button" disabled={busy} onClick={onReadAsReceipt}>
-              {busy ? <Loader2 size={15} className="animate-spin" /> : <Receipt size={15} />} Read it as a receipt
-            </button>
-            {onUseAi && (
-              <button className="btn-secondary" type="button" disabled={busy} onClick={onUseAi}>
-                No, it&apos;s a statement
+        {issue.accounts && (
+          <div className="cluster">
+            {issue.accounts.map((account, i) => (
+              <button key={i} className="btn-secondary" type="button" disabled={busy} onClick={() => onAnswer({ account: i })}>
+                {account.label}, {account.transactions} transaction{account.transactions === 1 ? '' : 's'}
               </button>
-            )}
+            ))}
           </div>
-          <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Receipts are read by {receiptReader}, which gets the text of this file.</p>
-        </>
-      )}
+        )}
 
-      {warning && <p style={{ fontSize: '0.85rem', color: 'var(--text-primary)' }}>{warning}</p>}
+        {receipt && (
+          <>
+            <div className="cluster">
+              <button className="btn-primary" type="button" disabled={busy} onClick={onReadAsReceipt}>
+                {busy && <Loader2 size={15} className="animate-spin" aria-hidden />} Read it as a receipt
+              </button>
+              {onUseAi && <button className="btn-secondary" type="button" disabled={busy} onClick={onUseAi}>No, it&apos;s a statement</button>}
+            </div>
+            <p className="small">Receipts are read by {receiptReader}, which gets the text of this file.</p>
+          </>
+        )}
 
-      {unreadable &&
-        (onUseAi ? (
-          <div>
-            <button className="btn-secondary" type="button" disabled={busy} onClick={onUseAi}>
-              <Sparkles size={15} /> Read with AI instead
-            </button>
-          </div>
+        {warning && <p>{warning}</p>}
+
+        {unreadable && (onUseAi ? (
+          <div><button className="btn-secondary" type="button" disabled={busy} onClick={onUseAi}>Read with AI instead</button></div>
         ) : (
-          <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{hint}</p>
+          <p className="small">{hint}</p>
         ))}
-    </div>
+      </div>
+    </Notice>
   );
 };
