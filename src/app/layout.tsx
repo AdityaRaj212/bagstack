@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter } from 'next/font/google';
+import { Anek_Latin } from 'next/font/google';
 import '@/styles/globals.css';
 import { AppProvider } from '@/context/AppContext';
 import { AppShell } from '@/components/AppShell';
@@ -12,23 +12,26 @@ import { ToastContainer } from '@/components/ToastContainer';
 import { Analytics } from '@vercel/analytics/next';
 import { SpeedInsights } from '@vercel/speed-insights/next';
 
-const inter = Inter({ subsets: ['latin'] });
+// latin-ext carries the rupee sign
+const anek = Anek_Latin({ subsets: ['latin', 'latin-ext'], axes: ['wdth'], variable: '--font-anek' });
 
 export const viewport: Viewport = {
-  themeColor: '#0a0b0e',
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#edf1ef' },
+    { media: '(prefers-color-scheme: dark)', color: '#0b1312' },
+  ],
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
+  viewportFit: 'cover',
 };
 
 export const metadata: Metadata = {
-  title: 'Bagstack | Personal Financial Command Center',
-  description: 'Production-grade personal finance command center with deterministic financial math, accounts, budgets, goals, and analytics.',
+  title: 'Bagstack: accounts, spending and budgets in one place',
+  description: 'Track bank accounts, cards, spending, budgets, goals, loans and investments. Import statements that are checked against their own balances.',
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
-    statusBarStyle: 'black-translucent',
+    statusBarStyle: 'default',
     title: 'Bagstack',
   },
   icons: {
@@ -43,7 +46,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={inter.className} suppressHydrationWarning>
+    <html lang="en" className={anek.variable} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{

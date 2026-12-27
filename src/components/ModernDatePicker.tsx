@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Calendar, ChevronLeft, ChevronRight, X, Clock } from 'lucide-react';
-import { formatDateWithWeekday } from '@/lib/date';
+import React, { useMemo, useRef, useState } from 'react';
+import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { formatDateWithWeekday, parseDateParts, toDateKey } from '@/lib/date';
+import { Popover } from './ui';
 
 export interface ModernDatePickerProps {
   value: string; // Format: "YYYY-MM-DD"
@@ -13,10 +14,8 @@ export interface ModernDatePickerProps {
   disabled?: boolean;
   required?: boolean;
   id?: string;
-  style?: React.CSSProperties;
   showPresets?: boolean;
-  align?: 'left' | 'right' | 'auto';
-  placement?: 'bottom' | 'top' | 'auto';
+  align?: 'start' | 'end';
 }
 
 const MONTH_NAMES = [
@@ -26,49 +25,18 @@ const MONTH_NAMES = [
 
 const DAYS_OF_WEEK = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
-// Helpers to format YYYY-MM-DD
-function formatDateString(year: number, monthZeroIndexed: number, day: number): string {
-  const y = year.toString();
-  const m = (monthZeroIndexed + 1).toString().padStart(2, '0');
-  const d = day.toString().padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
+const toDate = (value: string): Date | null => {
+  const parts = parseDateParts(value);
+  return parts && new Date(parts.year, parts.month - 1, parts.day);
+};
 
-function parseDateString(str?: string): { year: number; month: number; day: number } | null {
-  if (!str) return null;
-  const parts = str.split('-');
-  if (parts.length !== 3) return null;
-  const year = parseInt(parts[0], 10);
-  const month = parseInt(parts[1], 10) - 1;
-  const day = parseInt(parts[2], 10);
-  if (isNaN(year) || isNaN(month) || isNaN(day)) return null;
-  return { year, month, day };
-}
+const plus = (date: Date, days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
 
-function formatDisplayDate(str?: string): string {
-  if (!str) return '';
-  const parsed = parseDateString(str);
-  if (!parsed) return str;
-  const date = new Date(parsed.year, parsed.month, parsed.day);
-  return date.toLocaleDateString('en-US', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
-
-function addDays(baseDate: Date, days: number): string {
-  const d = new Date(baseDate.getTime());
-  d.setDate(d.getDate() + days);
-  return formatDateString(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
-function addMonths(baseDate: Date, months: number): string {
-  const d = new Date(baseDate.getTime());
-  d.setMonth(d.getMonth() + months);
-  return formatDateString(d.getFullYear(), d.getMonth(), d.getDate());
-}
+/** The same day next month, or its last day when it is shorter: 31 January gives 28 February. */
+const nextMonth = (date: Date) => {
+  const lastDay = new Date(date.getFullYear(), date.getMonth() + 2, 0).getDate();
+  return new Date(date.getFullYear(), date.getMonth() + 1, Math.min(date.getDate(), lastDay));
+};
 
 export const ModernDatePicker: React.FC<ModernDatePickerProps> = ({
   value,
@@ -79,565 +47,159 @@ export const ModernDatePicker: React.FC<ModernDatePickerProps> = ({
   disabled = false,
   required = false,
   id,
-  style,
   showPresets = true,
-  align = 'auto',
-  placement = 'auto',
+  align = 'start',
 }) => {
+  const trigger = useRef<HTMLButtonElement>(null);
   const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [effectiveAlign, setEffectiveAlign] = useState<'left' | 'right'>(align === 'right' ? 'right' : 'left');
-  const [effectivePlacement, setEffectivePlacement] = useState<'bottom' | 'top'>(placement === 'top' ? 'top' : 'bottom');
+  // The day the arrow keys are on, and the month on show, both set on opening
+  const [focused, setFocused] = useState('');
+  const [view, setView] = useState({ year: 0, month: 0 });
 
-  useEffect(() => {
-    if (align === 'right' || align === 'left') {
-      setEffectiveAlign(align);
-    } else if (isOpen && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      // If less than 330px from right edge of viewport or near container right edge, align right
-      if (window.innerWidth - rect.left < 330 || rect.right > window.innerWidth - 100) {
-        setEffectiveAlign('right');
-      } else {
-        setEffectiveAlign('left');
-      }
-    }
-  }, [isOpen, align]);
+  const today = toDateKey(new Date());
+  const outOfRange = (day: string) => Boolean((minDate && day < minDate) || (maxDate && day > maxDate));
 
-  useEffect(() => {
-    if (placement === 'top' || placement === 'bottom') {
-      setEffectivePlacement(placement);
-    } else if (isOpen && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      // Calendar height is ~340px; if space below is limited and space above is sufficient, open upwards
-      if (spaceBelow < 340 && spaceAbove > 280) {
-        setEffectivePlacement('top');
-      } else {
-        setEffectivePlacement('bottom');
-      }
-    }
-  }, [isOpen, placement]);
+  const show = (date: Date) => setView({ year: date.getFullYear(), month: date.getMonth() });
+  const stepMonth = (by: number) => show(new Date(view.year, view.month + by, 1));
 
-  // Determine current viewed month/year
-  const today = useMemo(() => new Date(), []);
-  const todayStr = useMemo(
-    () => formatDateString(today.getFullYear(), today.getMonth(), today.getDate()),
-    [today]
-  );
-
-  const parsedValue = useMemo(() => parseDateString(value), [value]);
-  const [focusedDate, setFocusedDate] = useState<string>(value || todayStr);
-
-  useEffect(() => {
-    if (isOpen) {
-      setFocusedDate(value || todayStr);
-    }
-  }, [isOpen, value, todayStr]);
-
-  const [viewYear, setViewYear] = useState<number>(parsedValue ? parsedValue.year : today.getFullYear());
-  const [viewMonth, setViewMonth] = useState<number>(parsedValue ? parsedValue.month : today.getMonth());
-
-  // Update view when value changes externally
-  useEffect(() => {
-    if (parsedValue) {
-      setViewYear(parsedValue.year);
-      setViewMonth(parsedValue.month);
-    }
-  }, [value]);
-
-  // Click-outside listener
-  useEffect(() => {
-    const handleMouseDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    if (isOpen) {
-      document.addEventListener('mousedown', handleMouseDown);
-      return () => document.removeEventListener('mousedown', handleMouseDown);
-    }
-  }, [isOpen]);
-
-  const handlePrevMonth = () => {
-    if (viewMonth === 0) {
-      setViewMonth(11);
-      setViewYear(prev => prev - 1);
-    } else {
-      setViewMonth(prev => prev - 1);
-    }
+  const open = () => {
+    const start = toDate(value) ?? new Date();
+    setFocused(toDateKey(start));
+    show(start);
+    setIsOpen(true);
   };
 
-  const handleNextMonth = () => {
-    if (viewMonth === 11) {
-      setViewMonth(0);
-      setViewYear(prev => prev + 1);
-    } else {
-      setViewMonth(prev => prev + 1);
-    }
-  };
-
-  const handleSelectDate = (dateStr: string) => {
-    onChange(dateStr);
+  const close = () => {
     setIsOpen(false);
+    trigger.current?.focus({ preventScroll: true });
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (disabled) return;
+  const choose = (day: string) => {
+    if (outOfRange(day)) return;
+    onChange(day);
+    close();
+  };
 
+  // Focus stays on the button while the calendar is open, so it handles the keys
+  const onKeyDown = (event: React.KeyboardEvent) => {
     if (!isOpen) {
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
-        e.preventDefault();
-        setIsOpen(true);
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        open();
       }
       return;
     }
-
-    if (e.key === 'Escape') {
-      e.preventDefault();
+    if (event.key === 'Tab') {
       setIsOpen(false);
       return;
     }
-
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      if (focusedDate) {
-        handleSelectDate(focusedDate);
-      }
-      return;
-    }
-
-    const current = parseDateString(focusedDate) || parseDateString(todayStr)!;
-    const baseDate = new Date(current.year, current.month, current.day);
-    let newDate: Date | null = null;
-
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      newDate = new Date(baseDate.getTime() - 86400000);
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      newDate = new Date(baseDate.getTime() + 86400000);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      newDate = new Date(baseDate.getTime() - 7 * 86400000);
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      newDate = new Date(baseDate.getTime() + 7 * 86400000);
-    } else if (e.key === 'PageUp') {
-      e.preventDefault();
-      handlePrevMonth();
-      return;
-    } else if (e.key === 'PageDown') {
-      e.preventDefault();
-      handleNextMonth();
-      return;
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      newDate = new Date();
-    }
-
-    if (newDate) {
-      const dateStr = formatDateString(newDate.getFullYear(), newDate.getMonth(), newDate.getDate());
-      setFocusedDate(dateStr);
-      if (newDate.getFullYear() !== viewYear || newDate.getMonth() !== viewMonth) {
-        setViewYear(newDate.getFullYear());
-        setViewMonth(newDate.getMonth());
-      }
+    const move = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+    if (move) {
+      event.preventDefault();
+      const next = plus(toDate(focused) ?? new Date(), move);
+      setFocused(toDateKey(next));
+      show(next);
+    } else if (event.key === 'PageUp' || event.key === 'PageDown') {
+      event.preventDefault();
+      stepMonth(event.key === 'PageUp' ? -1 : 1);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setFocused(today);
+      show(new Date());
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      choose(focused);
     }
   };
 
-  // Build 42-day calendar grid
-  const calendarDays = useMemo(() => {
-    const firstDayOfMonth = new Date(viewYear, viewMonth, 1).getDay();
-    const daysInCurrentMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-    const daysInPrevMonth = new Date(viewYear, viewMonth, 0).getDate();
+  // Six weeks, starting on the Sunday on or before the 1st
+  const days = useMemo(() => {
+    const first = new Date(view.year, view.month, 1);
+    const start = plus(first, -first.getDay());
+    return Array.from({ length: 42 }, (_, index) => plus(start, index));
+  }, [view]);
 
-    const days: Array<{
-      dateStr: string;
-      dayNum: number;
-      isCurrentMonth: boolean;
-      isToday: boolean;
-      isSelected: boolean;
-      isDisabled: boolean;
-    }> = [];
-
-    // Prev month padding
-    for (let i = firstDayOfMonth - 1; i >= 0; i--) {
-      const d = daysInPrevMonth - i;
-      const prevMonth = viewMonth === 0 ? 11 : viewMonth - 1;
-      const prevYear = viewMonth === 0 ? viewYear - 1 : viewYear;
-      const dateStr = formatDateString(prevYear, prevMonth, d);
-      days.push({
-        dateStr,
-        dayNum: d,
-        isCurrentMonth: false,
-        isToday: dateStr === todayStr,
-        isSelected: dateStr === value,
-        isDisabled: Boolean((minDate && dateStr < minDate) || (maxDate && dateStr > maxDate)),
-      });
-    }
-
-    // Current month days
-    for (let d = 1; d <= daysInCurrentMonth; d++) {
-      const dateStr = formatDateString(viewYear, viewMonth, d);
-      days.push({
-        dateStr,
-        dayNum: d,
-        isCurrentMonth: true,
-        isToday: dateStr === todayStr,
-        isSelected: dateStr === value,
-        isDisabled: Boolean((minDate && dateStr < minDate) || (maxDate && dateStr > maxDate)),
-      });
-    }
-
-    // Next month padding to fill complete grid of 42
-    const remaining = 42 - days.length;
-    for (let d = 1; d <= remaining; d++) {
-      const nextMonth = viewMonth === 11 ? 0 : viewMonth + 1;
-      const nextYear = viewMonth === 11 ? viewYear + 1 : viewYear;
-      const dateStr = formatDateString(nextYear, nextMonth, d);
-      days.push({
-        dateStr,
-        dayNum: d,
-        isCurrentMonth: false,
-        isToday: dateStr === todayStr,
-        isSelected: dateStr === value,
-        isDisabled: Boolean((minDate && dateStr < minDate) || (maxDate && dateStr > maxDate)),
-      });
-    }
-
-    return days;
-  }, [viewYear, viewMonth, todayStr, value, minDate, maxDate]);
+  const now = new Date();
+  const presets = [
+    { label: 'Yesterday', date: plus(now, -1) },
+    { label: 'Today', date: now },
+    { label: 'Tomorrow', date: plus(now, 1) },
+    { label: 'In a week', date: plus(now, 7) },
+    { label: 'In a month', date: nextMonth(now) },
+  ].filter(preset => !outOfRange(toDateKey(preset.date)));
 
   return (
-    <div
-      ref={containerRef}
-      style={{
-        position: 'relative',
-        width: '100%',
-        ...style,
-      }}
-    >
-      {/* Input Trigger */}
-      <div
+    <div style={{ position: 'relative' }}>
+      <button
+        ref={trigger}
         id={id}
-        role="button"
-        tabIndex={disabled ? -1 : 0}
-        onClick={() => {
-          if (!disabled) setIsOpen(prev => !prev);
-        }}
-        onKeyDown={handleKeyDown}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          width: '100%',
-          padding: '0.6rem 0.85rem',
-          backgroundColor: 'var(--bg-surface)',
-          border: `1px solid ${isOpen ? 'var(--border-focus)' : 'var(--border-default)'}`,
-          borderRadius: 'var(--radius-md)',
-          color: value ? 'var(--text-primary)' : 'var(--text-muted)',
-          fontSize: '0.875rem',
-          cursor: disabled ? 'not-allowed' : 'pointer',
-          opacity: disabled ? 0.6 : 1,
-          boxShadow: isOpen ? '0 0 0 2px var(--brand-light)' : 'var(--shadow-sm)',
-          transition: 'border-color var(--transition-fast), box-shadow var(--transition-fast)',
-          userSelect: 'none',
-        }}
+        type="button"
+        className="form-input date-trigger"
+        disabled={disabled}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        onClick={() => (isOpen ? close() : open())}
+        onKeyDown={onKeyDown}
+        style={{ paddingRight: value && !required ? '2.25rem' : undefined }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
-          <Calendar
-            size={16}
-            style={{
-              color: isOpen ? 'var(--brand-primary)' : 'var(--text-muted)',
-              flexShrink: 0,
-              transition: 'color var(--transition-fast)',
-            }}
-          />
-          <span
-            style={{
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              fontWeight: value ? 500 : 400,
-            }}
-          >
-            {value ? formatDateWithWeekday(value) : placeholder}
-          </span>
-        </div>
+        <Calendar size={16} className="muted" aria-hidden />
+        <span className={`truncate num ${value ? '' : 'muted'}`}>{value ? formatDateWithWeekday(value) : placeholder}</span>
+      </button>
 
-        {value && !required && !disabled && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onChange('');
-            }}
-            className="btn-icon"
-            style={{
-              padding: '2px',
-              color: 'var(--text-muted)',
-              borderRadius: 'var(--radius-sm)',
-            }}
-            title="Clear date"
-          >
-            <X size={14} />
-          </button>
-        )}
-      </div>
-
-      {/* Popover Calendar */}
-      {isOpen && (
-        <div
-          style={{
-            position: 'absolute',
-            top: effectivePlacement === 'top' ? 'auto' : 'calc(100% + 6px)',
-            bottom: effectivePlacement === 'top' ? 'calc(100% + 6px)' : 'auto',
-            left: effectiveAlign === 'right' ? 'auto' : 0,
-            right: effectiveAlign === 'right' ? 0 : 'auto',
-            zIndex: 1500,
-            backgroundColor: 'var(--bg-surface)',
-            border: '1px solid var(--border-default)',
-            borderRadius: 'var(--radius-lg)',
-            boxShadow: 'var(--shadow-modal)',
-            width: '310px',
-            padding: '0.85rem',
-            animation: 'scaleUp 140ms cubic-bezier(0.16, 1, 0.3, 1)',
-          }}
+      {value && !required && !disabled && (
+        <button
+          type="button"
+          className="btn-icon"
+          onClick={() => onChange('')}
+          aria-label="Clear date"
+          style={{ position: 'absolute', right: 3, top: '50%', transform: 'translateY(-50%)', width: 30, height: 30 }}
         >
-          {/* Quick Presets */}
-          {showPresets && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                flexWrap: 'wrap',
-                marginBottom: '0.75rem',
-                paddingBottom: '0.65rem',
-                borderBottom: '1px solid var(--border-subtle)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => handleSelectDate(todayStr)}
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.5rem',
-                  borderRadius: 'var(--radius-full)',
-                  backgroundColor: value === todayStr ? 'var(--brand-primary)' : 'var(--bg-subtle)',
-                  color: value === todayStr ? '#ffffff' : 'var(--text-secondary)',
-                  border: '1px solid var(--border-subtle)',
-                  cursor: 'pointer',
-                  fontWeight: 500,
-                  transition: 'all var(--transition-fast)',
-                }}
-              >
-                Today
-              </button>
+          <X size={14} />
+        </button>
+      )}
 
-              <button
-                type="button"
-                onClick={() => handleSelectDate(addDays(today, 1))}
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.5rem',
-                  borderRadius: 'var(--radius-full)',
-                  backgroundColor: 'var(--bg-subtle)',
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--border-subtle)',
-                  cursor: 'pointer',
-                  fontWeight: 500,
-                  transition: 'all var(--transition-fast)',
-                }}
-              >
-                Tomorrow
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelectDate(addDays(today, 7))}
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.5rem',
-                  borderRadius: 'var(--radius-full)',
-                  backgroundColor: 'var(--bg-subtle)',
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--border-subtle)',
-                  cursor: 'pointer',
-                  fontWeight: 500,
-                  transition: 'all var(--transition-fast)',
-                }}
-              >
-                +1 Week
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleSelectDate(addMonths(today, 1))}
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.5rem',
-                  borderRadius: 'var(--radius-full)',
-                  backgroundColor: 'var(--bg-subtle)',
-                  color: 'var(--text-secondary)',
-                  border: '1px solid var(--border-subtle)',
-                  cursor: 'pointer',
-                  fontWeight: 500,
-                  transition: 'all var(--transition-fast)',
-                }}
-              >
-                +1 Month
-              </button>
-            </div>
-          )}
-
-          {/* Month / Year Header */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginBottom: '0.75rem',
-            }}
-          >
-            <div style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-primary)' }}>
-              {MONTH_NAMES[viewMonth]} {viewYear}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-              <button
-                type="button"
-                onClick={handlePrevMonth}
-                className="btn-icon"
-                style={{
-                  padding: '4px',
-                  borderRadius: 'var(--radius-sm)',
-                  color: 'var(--text-secondary)',
-                }}
-                aria-label="Previous month"
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setViewYear(today.getFullYear());
-                  setViewMonth(today.getMonth());
-                }}
-                className="btn-ghost"
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.45rem',
-                  color: 'var(--brand-primary)',
-                  fontWeight: 600,
-                }}
-              >
-                Today
-              </button>
-              <button
-                type="button"
-                onClick={handleNextMonth}
-                className="btn-icon"
-                style={{
-                  padding: '4px',
-                  borderRadius: 'var(--radius-sm)',
-                  color: 'var(--text-secondary)',
-                }}
-                aria-label="Next month"
-              >
-                <ChevronRight size={16} />
-              </button>
-            </div>
+      {isOpen && (
+        <Popover anchor={trigger} onClose={close} align={align} className="calendar" role="dialog" aria-label="Choose a date">
+          <div className="spread" style={{ marginBottom: '0.5rem' }}>
+            <span className="strong" aria-live="polite">{MONTH_NAMES[view.month]} {view.year}</span>
+            <span style={{ display: 'flex' }}>
+              <button type="button" className="btn-icon" onClick={() => stepMonth(-1)} aria-label="Previous month"><ChevronLeft size={17} /></button>
+              <button type="button" className="btn-icon" onClick={() => stepMonth(1)} aria-label="Next month"><ChevronRight size={17} /></button>
+            </span>
           </div>
-
-          {/* Weekday headers */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(7, 1fr)',
-              textAlign: 'center',
-              marginBottom: '0.35rem',
-            }}
-          >
-            {DAYS_OF_WEEK.map((d, i) => (
-              <div
-                key={i}
-                style={{
-                  fontSize: '0.72rem',
-                  fontWeight: 600,
-                  color: 'var(--text-muted)',
-                  padding: '0.2rem 0',
-                }}
-              >
-                {d}
-              </div>
-            ))}
-          </div>
-
-          {/* Calendar day grid */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(7, 1fr)',
-              gap: '2px',
-            }}
-          >
-            {calendarDays.map((day, idx) => {
+          <div className="calendar-grid">
+            {DAYS_OF_WEEK.map(day => <span key={day}>{day}</span>)}
+            {days.map(date => {
+              const key = toDateKey(date);
               return (
                 <button
-                  key={idx}
+                  key={key}
                   type="button"
-                  disabled={day.isDisabled}
-                  onClick={() => handleSelectDate(day.dateStr)}
-                  style={{
-                    height: '32px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderRadius: 'var(--radius-sm)',
-                    fontSize: '0.8rem',
-                    fontWeight: day.isSelected ? 700 : day.isToday ? 600 : 400,
-                    backgroundColor: day.isSelected
-                      ? 'var(--brand-primary)'
-                      : day.isToday
-                      ? 'var(--brand-light)'
-                      : 'transparent',
-                    color: day.isSelected
-                      ? '#ffffff'
-                      : day.isDisabled
-                      ? 'var(--text-muted)'
-                      : day.isCurrentMonth
-                      ? 'var(--text-primary)'
-                      : 'var(--text-muted)',
-                    border: day.isToday && !day.isSelected ? '1px solid var(--brand-primary)' : 'none',
-                    boxShadow: day.dateStr === focusedDate
-                      ? (day.isSelected ? '0 0 0 2px #ffffff, 0 0 0 4px var(--brand-primary)' : '0 0 0 2px var(--brand-primary)')
-                      : 'none',
-                    zIndex: day.dateStr === focusedDate ? 2 : 1,
-                    cursor: day.isDisabled ? 'not-allowed' : 'pointer',
-                    opacity: day.isDisabled ? 0.35 : day.isCurrentMonth ? 1 : 0.45,
-                    transition: 'all var(--transition-fast)',
-                    padding: 0,
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!day.isSelected && !day.isDisabled) {
-                      e.currentTarget.style.backgroundColor = 'var(--bg-hover)';
-                    }
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!day.isSelected && !day.isDisabled) {
-                      e.currentTarget.style.backgroundColor =
-                        day.isToday ? 'var(--brand-light)' : 'transparent';
-                    }
-                  }}
+                  className="calendar-day"
+                  tabIndex={-1}
+                  disabled={outOfRange(key)}
+                  aria-label={formatDateWithWeekday(key)}
+                  aria-current={key === today ? 'date' : undefined}
+                  aria-pressed={key === value}
+                  data-outside={date.getMonth() !== view.month || undefined}
+                  data-focused={key === focused || undefined}
+                  onClick={() => choose(key)}
                 >
-                  {day.dayNum}
+                  {date.getDate()}
                 </button>
               );
             })}
           </div>
-        </div>
+          {showPresets && (
+            <div className="cluster" style={{ gap: '0.25rem', marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
+              {presets.map(preset => (
+                <button key={preset.label} type="button" className="btn-ghost btn-sm" style={{ padding: '0 0.4375rem' }} onClick={() => choose(toDateKey(preset.date))}>
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </Popover>
       )}
     </div>
   );

@@ -2,48 +2,65 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { AlertTriangle, CheckCircle2, Info, Plus, Upload } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { MoneyDisplay } from '@/components/MoneyDisplay';
-import { formatDateDMY } from '@/lib/date';
-import { formatShortRupees } from '@/lib/money';
-import {
-  TrendingUp,
-  TrendingDown,
-  Wallet,
-  Landmark,
-  CreditCard,
-  Target,
-  Repeat,
-  Plus,
-  ArrowRight,
-  Sparkles,
-  AlertTriangle,
-  CheckCircle2,
-  Calendar,
-  Layers,
-  ChevronDown,
-  ChevronUp,
-  Info,
-} from 'lucide-react';
 import { LandingPage } from '@/components/LandingPage';
+import { BarChart, Legend, SpendingBlocks } from '@/components/charts';
+import { TransactionIcon } from '@/components/CategoryIcon';
+import { RollContext } from '@/components/motion';
+import { DateTile, Dot, EmptyState, Figure, Figures, LoadFailed, Meter, PageHeader, PageSkeleton, Panel } from '@/components/ui';
+import { daysUntil, formatDateWords, formatDue, formatMonthYear } from '@/lib/date';
+import { formatWhole } from '@/lib/money';
 
-export default function DashboardPage() {
-  const { openTransactionModal, refreshKey, showToast, isAuthenticated, openAuthModal, enterDemoMode } = useApp();
+const CASH_FLOW = [
+  { name: 'Money in', color: 'var(--chart-2)' },
+  { name: 'Money out', color: 'var(--chart-1)' },
+];
+
+const INSIGHT_ICONS = {
+  warning: { icon: AlertTriangle, className: 'warn', label: 'Needs attention' },
+  positive: { icon: CheckCircle2, className: 'income', label: 'Good' },
+  info: { icon: Info, className: 'muted', label: 'Note' },
+};
+
+export default function OverviewPage() {
+  const { openTransactionModal, openImportModal, refreshKey, isAuthenticated, openAuthModal, enterDemoMode } = useApp();
   const [data, setData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [insightsExpanded, setInsightsExpanded] = useState(false);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  // An earlier month picked in the chart. Its own figures come from the server, like the current ones.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [past, setPast] = useState<any>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated || !picked) return;
+    let stale = false;
+    fetch(`/api/dashboard?month=${picked}`)
+      .then(async r => {
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed to load the month');
+        if (!stale) setPast({ month: picked, metrics: d.metrics, categories: d.topCategories || [] });
+      })
+      .catch(err => {
+        console.error(err);
+        if (!stale) setPicked(null);
+      });
+    return () => { stale = true; };
+  }, [isAuthenticated, picked, refreshKey]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
     fetch('/api/dashboard')
-      .then(r => r.json())
-      .then(d => {
+      .then(async r => {
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Failed to load the overview');
         setData(d);
-        setLoading(false);
+        setStatus('ready');
       })
       .catch(err => {
         console.error(err);
-        setLoading(false);
+        // Figures that were already loaded stay on screen
+        setStatus(current => (current === 'ready' ? current : 'failed'));
       });
   }, [isAuthenticated, refreshKey]);
 
@@ -51,781 +68,287 @@ export default function DashboardPage() {
     return <LandingPage onOpenAuth={openAuthModal} onEnterDemo={enterDemoMode} />;
   }
 
-  if (loading) {
-    return (
-      <div style={{ padding: '2rem 0', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-        <div style={{ height: '40px', width: '220px', backgroundColor: 'var(--bg-subtle)', borderRadius: 'var(--radius-md)' }} />
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
-          {[1, 2, 3, 4].map(i => (
-            <div key={i} style={{ height: '110px', backgroundColor: 'var(--bg-subtle)', borderRadius: 'var(--radius-lg)' }} />
-          ))}
-        </div>
-      </div>
-    );
-  }
+  if (status === 'loading') return <PageSkeleton label="Loading your overview" />;
 
-  const metrics = data?.metrics || {
-    netWorth: 0,
-    totalAssets: 0,
-    totalLiabilities: 0,
-    cashBalance: 0,
-    investmentBalance: 0,
-    creditCardOutstanding: 0,
-    monthlyIncome: 0,
-    monthlyExpenses: 0,
-    monthlySavings: 0,
-    savingsRate: 0,
-  };
+  if (status === 'failed') return <LoadFailed what="Your overview" />;
 
-  const accounts = data?.accounts || [];
-  const topCategories = data?.topCategories || [];
-  const recentTransactions = data?.recentTransactions || [];
-  const budgets = data?.budgets || [];
-  const goals = data?.goals || [];
-  const subscriptions = data?.subscriptions?.subscriptions || [];
-  const insights = data?.insights || [];
-  const cashFlowTrend = data?.cashFlowTrend || [];
-
-  const maxCashFlow = Math.max(
-    ...cashFlowTrend.map((c: any) => Math.max(c.income, c.expense)),
-    100000
-  );
+  const metrics = data.metrics;
+  const accounts: any[] = data.accounts || [];
+  // The month on show: until a picked one has arrived, the current figures stay
+  const shown = picked && past?.month === picked
+    ? { month: picked, metrics: past.metrics, categories: past.categories as any[] }
+    : { month: metrics.month as string, metrics, categories: (data.topCategories || []) as any[] };
+  const isNow = shown.month === metrics.month;
+  const recent: any[] = data.recentTransactions || [];
+  const goals: any[] = data.goals || [];
+  const insights: any[] = [...(data.insights || [])].sort((a, b) => Number(b.type === 'warning') - Number(a.type === 'warning'));
+  const trend: any[] = data.cashFlowTrend || [];
+  // The fullest budgets are the ones worth a look
+  const budgets: any[] = [...(data.budgets || [])].sort((a, b) => b.percentUsed - a.percentUsed).slice(0, 5);
+  const upcoming: any[] = (data.subscriptions?.subscriptions || [])
+    .filter((sub: any) => sub.status === 'active')
+    .sort((a: any, b: any) => String(a.next_billing_date).localeCompare(String(b.next_billing_date)))
+    .slice(0, 5);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
-            Financial Command Center
-          </h1>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-            Real-time overview of your liquid wealth, obligations, and cash flow.
-          </p>
-        </div>
+    <>
+      <PageHeader title="Overview" />
 
-        <div style={{ display: 'flex', gap: '0.75rem' }}>
-          <button className="btn-primary" onClick={() => openTransactionModal('expense')}>
-            <Plus size={16} /> New Transaction
-          </button>
-        </div>
-      </div>
+      <div className="stack stack-lg">
+        <div className="overview-top">
+          <Position metrics={metrics} />
 
-      {/* Deterministic Financial Insights Banner */}
-      {insights.length > 0 ? (
-        <div
-          style={{
-            backgroundColor: 'var(--bg-surface-elevated)',
-            border: '1px solid var(--border-strong)',
-            borderRadius: 'var(--radius-lg)',
-            padding: '1rem 1.25rem',
-            boxShadow: 'var(--shadow-sm)',
-            transition: 'all var(--transition-fast)',
-          }}
-        >
-          {!insightsExpanded ? (
-            <div className="insight-banner-collapsed" style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <div
-                className="insight-icon"
-                style={{
-                  padding: '0.5rem',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: insights[0].type === 'warning' ? 'var(--color-expense-subtle)' : 'var(--brand-light)',
-                  color: insights[0].type === 'warning' ? 'var(--color-expense)' : 'var(--brand-primary)',
-                  flexShrink: 0,
-                }}
+          <section className="panel month">
+            <div className="spread" style={{ flexWrap: 'wrap', marginBottom: '0.875rem' }}>
+              <h2>{formatMonthYear(shown.month)}</h2>
+              {isNow
+                ? <Legend series={CASH_FLOW} />
+                : <button type="button" className="btn-secondary btn-sm" onClick={() => setPicked(null)}>Back to {formatMonthYear(metrics.month)}</button>}
+            </div>
+            <Figures>
+              <Figure label="Money in"><MoneyDisplay amount={shown.metrics.monthlyIncome} whole tone="flow" /></Figure>
+              <Figure label="Money out"><MoneyDisplay amount={shown.metrics.monthlyExpenses} whole /></Figure>
+              <Figure
+                label="Kept"
+                note={shown.metrics.monthlyIncome > 0 ? `${shown.metrics.savingsRate}% of what came in` : undefined}
               >
-                {insights[0].type === 'warning' ? (
-                  <AlertTriangle size={20} />
-                ) : insights[0].type === 'positive' ? (
-                  <CheckCircle2 size={20} />
-                ) : (
-                  <Sparkles size={20} />
-                )}
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="insight-title-row" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>{insights[0].title}</span>
-                  <span
-                    className="insight-badge"
-                    style={{
-                      fontSize: '0.65rem',
-                      fontWeight: 600,
-                      padding: '0.1rem 0.45rem',
-                      borderRadius: 'var(--radius-full)',
-                      backgroundColor: 'var(--bg-surface)',
-                      color: 'var(--text-muted)',
-                      border: '1px solid var(--border-default)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    Live Insight
-                  </span>
-                </div>
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>
-                  {insights[0].description}
-                </div>
-              </div>
-              {insights.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => setInsightsExpanded(true)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.35rem',
-                    fontSize: '0.75rem',
-                    fontWeight: 600,
-                    color: 'var(--brand-primary)',
-                    backgroundColor: 'var(--brand-light)',
-                    padding: '0.4rem 0.75rem',
-                    borderRadius: 'var(--radius-full)',
-                    border: '1px solid var(--border-default)',
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                    transition: 'all var(--transition-fast)',
-                  }}
-                  className="card-interactive insight-expand-btn"
-                  aria-label="Expand all insights"
+                <MoneyDisplay amount={shown.metrics.monthlySavings} whole tone="gain" />
+              </Figure>
+            </Figures>
+            <BarChart
+              label="Money in and out by month. Pick a month to see its figures"
+              series={CASH_FLOW}
+              height={168}
+              selected={picked ?? metrics.month}
+              onSelect={month => setPicked(month === metrics.month ? null : month)}
+              points={trend.map(item => ({
+                key: item.month,
+                label: item.monthLabel.split(' ')[0],
+                title: formatMonthYear(item.month),
+                values: [item.income, item.expense],
+                note: { label: 'Kept', value: item.income - item.expense },
+              }))}
+            />
+          </section>
+        </div>
+
+        <div className="with-rail">
+          <div className="stack stack-lg">
+            <Panel
+              title={isNow ? 'Where it went this month' : `Where it went in ${formatMonthYear(shown.month)}`}
+              action={shown.categories.length > 0 && <Link href="/reports" className="link small">Open reports</Link>}
+            >
+              {shown.categories.length === 0 ? (
+                <p className="muted">No spending recorded in {formatMonthYear(shown.month)}.</p>
+              ) : (
+                <SpendingBlocks
+                  key={shown.month}
+                  items={shown.categories.map(category => ({
+                    ...category,
+                    href: category.id === 'uncategorized' ? undefined : `/transactions?category=${encodeURIComponent(category.id)}&month=${shown.month}`,
+                  }))}
+                />
+              )}
+            </Panel>
+
+            <Panel title="Recent transactions" flush action={recent.length > 0 && <Link href="/transactions" className="link small">See all</Link>}>
+              {recent.length === 0 ? (
+                <EmptyState
+                  title="No transactions yet"
+                  action={
+                    <>
+                      <button type="button" className="btn-primary" onClick={() => openTransactionModal('expense')}><Plus size={16} /> Add transaction</button>
+                      <button type="button" className="btn-secondary" onClick={openImportModal}><Upload size={16} /> Import a statement</button>
+                    </>
+                  }
                 >
-                  +{insights.length - 1} more <ChevronDown size={14} />
-                </button>
+                  Add one by hand, or import a bank statement to bring in a whole month at once.
+                </EmptyState>
+              ) : (
+                <div className="rows">
+                  {recent.map(tx => {
+                    const transfer = tx.type === 'transfer';
+                    return (
+                      <button key={tx.id} type="button" className="row" onClick={() => openTransactionModal(tx.type, tx.account_id, tx)}>
+                        <TransactionIcon tx={tx} />
+                        <span className="row-main">
+                          <span className="row-title truncate" style={{ display: 'block' }}>
+                            {transfer
+                              ? tx.destination_account_name ? `Transfer to ${tx.destination_account_name}` : `Transfer from ${tx.peer_account_name}`
+                              : tx.merchant_name || 'No payee'}
+                          </span>
+                          <span className="row-meta truncate" style={{ display: 'block' }}>
+                            {[transfer ? null : tx.category_name || (tx.splits?.length ? `Split into ${tx.splits.length}` : 'Uncategorized'), tx.account_name].filter(Boolean).join(', ')}
+                          </span>
+                        </span>
+                        <span className="row-end">
+                          <span style={{ display: 'block', fontWeight: 500 }}>
+                            <MoneyDisplay amount={transfer || tx.type === 'income' ? tx.amount : -tx.amount} currency={tx.currency} showSign={!transfer} tone={transfer ? 'none' : 'flow'} />
+                          </span>
+                          <span className="row-meta num">{formatDateWords(tx.date)}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
+
+            <div className={goals.length > 0 ? 'two-col' : undefined}>
+              <Panel title="Budgets" action={<Link href="/budgets" className="link small">All budgets</Link>}>
+                {budgets.length === 0 ? (
+                  <p className="muted">Set a monthly limit for a category to see what is left of it.</p>
+                ) : (
+                  <div className="stack" style={{ gap: '0.875rem' }}>
+                    {budgets.map(budget => (
+                      <div key={budget.id} className="stack" style={{ gap: '0.375rem' }}>
+                        <div className="spread">
+                          <span className="truncate">{budget.category_name}</span>
+                          <span className={`num small ${budget.isOverspent ? 'negative' : 'muted'}`}>
+                            {formatWhole(Math.abs(budget.remaining))} {budget.isOverspent ? 'over' : 'left'}
+                          </span>
+                        </div>
+                        <Meter percent={budget.percentUsed} tone={budget.isOverspent ? 'danger' : budget.percentUsed >= 85 ? 'warning' : 'default'} label={`${budget.category_name} budget used`} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Panel>
+
+              {goals.length > 0 && (
+                <Panel title="Goals" action={<Link href="/goals" className="link small">All goals</Link>}>
+                  <div className="stack" style={{ gap: '0.875rem' }}>
+                    {goals.slice(0, 4).map(goal => (
+                      <div key={goal.id} className="stack" style={{ gap: '0.375rem' }}>
+                        <div className="spread">
+                          <span className="truncate">{goal.name}</span>
+                          <span className="num small muted">{goal.percent}%</span>
+                        </div>
+                        <Meter percent={goal.percent} tone="good" label={`${goal.name} funded`} />
+                      </div>
+                    ))}
+                  </div>
+                </Panel>
               )}
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-default)', paddingBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  <div
-                    style={{
-                      padding: '0.35rem',
-                      borderRadius: 'var(--radius-sm)',
-                      backgroundColor: 'var(--brand-light)',
-                      color: 'var(--brand-primary)',
-                    }}
-                  >
-                    <Sparkles size={16} />
-                  </div>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                      Deterministic Financial Intelligence
-                      <span
-                        style={{
-                          fontSize: '0.65rem',
-                          fontWeight: 600,
-                          padding: '0.1rem 0.45rem',
-                          borderRadius: 'var(--radius-full)',
-                          backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                          color: 'var(--color-income)',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        100% Calculated from Live Data
-                      </span>
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                      Evaluated deterministically against your recorded transactions, budgets, credit card utilization, and subscriptions.
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setInsightsExpanded(false)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.3rem',
-                    fontSize: '0.75rem',
-                    fontWeight: 600,
-                    color: 'var(--text-secondary)',
-                    backgroundColor: 'var(--bg-subtle)',
-                    padding: '0.35rem 0.65rem',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--border-default)',
-                    cursor: 'pointer',
-                  }}
-                  className="card-interactive"
-                >
-                  Collapse <ChevronUp size={14} />
-                </button>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
-                {insights.map((ins: any, idx: number) => {
-                  const isWarn = ins.type === 'warning';
-                  const isPos = ins.type === 'positive';
-                  const Icon = isWarn ? AlertTriangle : isPos ? CheckCircle2 : Sparkles;
-                  const iconBg = isWarn ? 'var(--color-expense-subtle)' : isPos ? 'var(--color-income-subtle)' : 'var(--brand-light)';
-                  const iconColor = isWarn ? 'var(--color-expense)' : isPos ? 'var(--color-income)' : 'var(--brand-primary)';
-
-                  return (
-                    <div
-                      key={idx}
-                      style={{
-                        padding: '0.85rem 1rem',
-                        backgroundColor: 'var(--bg-subtle)',
-                        borderRadius: 'var(--radius-md)',
-                        border: '1px solid var(--border-default)',
-                        display: 'flex',
-                        gap: '0.75rem',
-                        alignItems: 'flex-start',
-                      }}
-                    >
-                      <div
-                        style={{
-                          padding: '0.4rem',
-                          borderRadius: 'var(--radius-sm)',
-                          backgroundColor: iconBg,
-                          color: iconColor,
-                          flexShrink: 0,
-                          marginTop: '0.1rem',
-                        }}
-                      >
-                        <Icon size={16} />
-                      </div>
-                      <div style={{ flex: 1 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.2rem' }}>
-                          <span style={{ fontWeight: 600, fontSize: '0.825rem', color: 'var(--text-primary)' }}>
-                            {ins.title}
-                          </span>
-                          <span
-                            style={{
-                              fontSize: '0.65rem',
-                              fontWeight: 600,
-                              textTransform: 'uppercase',
-                              color: iconColor,
-                            }}
-                          >
-                            {ins.type}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
-                          {ins.description}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div
-          style={{
-            backgroundColor: 'var(--bg-surface-elevated)',
-            border: '1px dashed var(--border-strong)',
-            borderRadius: 'var(--radius-lg)',
-            padding: '1rem 1.25rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '1rem',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div
-              style={{
-                padding: '0.5rem',
-                borderRadius: 'var(--radius-md)',
-                backgroundColor: 'var(--brand-light)',
-                color: 'var(--brand-primary)',
-              }}
-            >
-              <Info size={18} />
-            </div>
-            <div>
-              <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>
-                Welcome to your financial workspace
-              </div>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                Deterministic spending comparisons, savings rate, and credit alerts will automatically generate as you record transactions.
-              </div>
-            </div>
-          </div>
-          <button className="btn-secondary" style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', flexShrink: 0 }} onClick={() => openTransactionModal('expense')}>
-            <Plus size={14} /> Record First Entry
-          </button>
-        </div>
-      )}
-
-      {/* Primary KPI Cards Grid */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
-          gap: '1rem',
-        }}
-      >
-        {/* Net Worth */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-              Net Worth
-            </span>
-            <Layers size={16} color="var(--color-asset)" />
-          </div>
-          <MoneyDisplay amount={metrics.netWorth} size="2xl" weight="bold" />
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', gap: '0.5rem' }}>
-            <span>Assets: ₹{Math.round(metrics.totalAssets / 100).toLocaleString('en-IN')}</span>
-            <span>•</span>
-            <span>Liab: ₹{Math.round(metrics.totalLiabilities / 100).toLocaleString('en-IN')}</span>
-          </div>
-        </div>
-
-        {/* Liquid Cash & Bank */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-              Liquid Balance
-            </span>
-            <Landmark size={16} color="var(--brand-primary)" />
-          </div>
-          <MoneyDisplay amount={metrics.cashBalance} size="2xl" weight="bold" />
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            Available across bank & cash accounts
-          </div>
-        </div>
-
-        {/* Monthly Income vs Expense */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-              Monthly Cash Flow
-            </span>
-            <span
-              style={{
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                color: metrics.monthlySavings >= 0 ? 'var(--color-income)' : 'var(--color-expense)',
-              }}
-            >
-              {metrics.savingsRate}% Saved
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem' }}>
-            <MoneyDisplay
-              amount={metrics.monthlySavings}
-              size="2xl"
-              weight="bold"
-              colored
-              showSign
-            />
-          </div>
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', gap: '0.5rem' }}>
-            <span style={{ color: 'var(--color-income)' }}>+₹{Math.round(metrics.monthlyIncome / 100).toLocaleString('en-IN')} in</span>
-            <span>•</span>
-            <span style={{ color: 'var(--color-expense)' }}>-₹{Math.round(metrics.monthlyExpenses / 100).toLocaleString('en-IN')} out</span>
-          </div>
-        </div>
-
-        {/* Credit Card Outstanding */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-              Card Outstanding
-            </span>
-            <CreditCard size={16} color="var(--color-expense)" />
-          </div>
-          <MoneyDisplay amount={metrics.creditCardOutstanding} size="2xl" weight="bold" />
-          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            Total credit card debt owed
-          </div>
-        </div>
-      </div>
-
-      {/* Main 2-Column Analytics Section */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1.25rem' }}>
-        {/* Cash Flow Trend Chart */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', position: 'relative' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <div>
-              <h3 style={{ fontSize: '0.95rem', fontWeight: 600 }}>6-Month Cash Flow Trend</h3>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                Income vs Expenses & Net Monthly Delta
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: '1rem', fontSize: '0.75rem' }}>
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: 'var(--color-income)', fontWeight: 500 }}>
-                <span style={{ width: '10px', height: '10px', background: 'linear-gradient(180deg, #10B981, #059669)', borderRadius: '3px' }} /> Income
-              </span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: 'var(--color-expense)', fontWeight: 500 }}>
-                <span style={{ width: '10px', height: '10px', background: 'linear-gradient(180deg, #F43F5E, #E11D48)', borderRadius: '3px' }} /> Expense
-              </span>
-            </div>
           </div>
 
-          {/* Visualization Container with Subtle Grid */}
-          <div style={{ position: 'relative', height: '200px', display: 'flex', alignItems: 'flex-end', gap: '0.75rem', padding: '1.5rem 0.5rem 0 0.5rem' }}>
-            {/* Horizontal Grid lines */}
-            <div style={{ position: 'absolute', top: '1.5rem', left: 0, right: 0, bottom: '24px', pointerEvents: 'none', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-              <div style={{ borderTop: '1px dashed var(--border-subtle)', width: '100%' }} />
-              <div style={{ borderTop: '1px dashed var(--border-subtle)', width: '100%' }} />
-              <div style={{ borderTop: '1px solid var(--border-default)', width: '100%' }} />
-            </div>
-
-            {cashFlowTrend.map((item: any, idx: number) => {
-              const incomeHeight = maxCashFlow > 0 ? (item.income / maxCashFlow) * 140 : 0;
-              const expenseHeight = maxCashFlow > 0 ? (item.expense / maxCashFlow) * 140 : 0;
-              const net = item.income - item.expense;
-              const isPositive = net >= 0;
-
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    flex: 1,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '0.35rem',
-                    height: '100%',
-                    justifyContent: 'flex-end',
-                    zIndex: 1,
-                    position: 'relative',
-                  }}
-                  className="card-interactive"
-                >
-                  {/* Net badge over bars */}
-                  {(item.income > 0 || item.expense > 0) && (
-                    <span
-                      style={{
-                        fontSize: '0.625rem',
-                        fontWeight: 700,
-                        padding: '1px 4px',
-                        borderRadius: '4px',
-                        backgroundColor: isPositive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
-                        color: isPositive ? 'var(--color-income)' : 'var(--color-expense)',
-                        whiteSpace: 'nowrap',
-                        marginBottom: '2px',
-                      }}
-                      title={`Net Cash Flow: ${isPositive ? '+' : ''}₹${Math.round(net / 100).toLocaleString('en-IN')}`}
-                    >
-                      {formatShortRupees(net)}
-                    </span>
-                  )}
-
-                  {/* Dual Bars */}
-                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: '5px', height: '140px' }}>
-                    {/* Income Bar */}
-                    <div
-                      style={{
-                        width: '16px',
-                        height: `${Math.max(4, incomeHeight)}px`,
-                        background: 'linear-gradient(180deg, #10B981, #059669)',
-                        borderRadius: '4px 4px 0 0',
-                        transition: 'height 400ms cubic-bezier(0.4, 0, 0.2, 1)',
-                        boxShadow: '0 2px 8px rgba(16, 185, 129, 0.2)',
-                        cursor: 'pointer',
-                      }}
-                      title={`${item.monthLabel} Income: ₹${Math.round(item.income / 100).toLocaleString('en-IN')}`}
-                    />
-                    {/* Expense Bar */}
-                    <div
-                      style={{
-                        width: '16px',
-                        height: `${Math.max(4, expenseHeight)}px`,
-                        background: 'linear-gradient(180deg, #F43F5E, #E11D48)',
-                        borderRadius: '4px 4px 0 0',
-                        transition: 'height 400ms cubic-bezier(0.4, 0, 0.2, 1)',
-                        boxShadow: '0 2px 8px rgba(244, 63, 94, 0.2)',
-                        cursor: 'pointer',
-                      }}
-                      title={`${item.monthLabel} Expense: ₹${Math.round(item.expense / 100).toLocaleString('en-IN')}`}
-                    />
-                  </div>
-
-                  <span style={{ fontSize: '0.725rem', fontWeight: 500, color: 'var(--text-secondary)' }}>
-                    {item.monthLabel}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Top Spending Categories */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 600 }}>Top Spending Categories</h3>
-            <Link href="/reports" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
-              Full Report <ArrowRight size={14} />
-            </Link>
-          </div>
-
-          {topCategories.length === 0 ? (
-            <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.875rem' }}>
-              No expense transactions recorded this month.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              {topCategories.slice(0, 5).map((cat: any) => (
-                <div key={cat.id}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem', marginBottom: '0.25rem' }}>
-                    <span style={{ fontWeight: 500 }}>{cat.name}</span>
-                    <span style={{ fontWeight: 600 }}>
-                      ₹{Math.round(cat.total / 100).toLocaleString('en-IN')} ({cat.percentage}%)
-                    </span>
-                  </div>
-                  <div className="progress-bar-bg">
-                    <div
-                      className="progress-bar-fill"
-                      style={{
-                        width: `${cat.percentage}%`,
-                        backgroundColor: cat.color || 'var(--brand-primary)',
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom Grid: Recent Transactions & Active Accounts */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1.25rem' }}>
-        {/* Recent Transactions */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 600 }}>Recent Transactions</h3>
-            <Link href="/transactions" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
-              View All <ArrowRight size={14} />
-            </Link>
-          </div>
-
-          {recentTransactions.length === 0 ? (
-            <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.875rem' }}>
-              No transactions yet. Click &ldquo;Record Transaction&rdquo; to start.
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {recentTransactions.slice(0, 6).map((tx: any) => {
-                const isIncome = tx.type === 'income';
-                const isTransfer = tx.type === 'transfer';
-
-                return (
-                  <div
-                    key={tx.id}
-                    onClick={() => openTransactionModal(tx.type, tx.account_id, tx)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '0.6rem 0.5rem',
-                      borderRadius: 'var(--radius-sm)',
-                      borderBottom: '1px solid var(--border-default)',
-                      cursor: 'pointer',
-                      transition: 'background-color 0.15s ease',
-                    }}
-                    className="card-interactive"
-                    title="Click to edit transaction"
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <div
-                        style={{
-                          width: '32px',
-                          height: '32px',
-                          borderRadius: 'var(--radius-md)',
-                          backgroundColor: isIncome
-                            ? 'var(--color-income-subtle)'
-                            : isTransfer
-                            ? 'var(--color-transfer-subtle)'
-                            : 'var(--color-expense-subtle)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: isIncome
-                            ? 'var(--color-income)'
-                            : isTransfer
-                            ? 'var(--color-transfer)'
-                            : 'var(--color-expense)',
-                        }}
-                      >
-                        {isIncome ? <TrendingUp size={16} /> : isTransfer ? <Repeat size={16} /> : <TrendingDown size={16} />}
-                      </div>
-                      <div>
-                        <div style={{ fontWeight: 500, fontSize: '0.875rem' }}>
-                          {isTransfer
-                            ? tx.destination_account_name
-                              ? `Transfer to ${tx.destination_account_name}`
-                              : `Transfer from ${tx.peer_account_name}`
-                            : tx.merchant_name || tx.category_name || 'Transaction'}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                          {formatDateDMY(tx.date)} • {tx.account_name}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ textAlign: 'right' }}>
-                      <MoneyDisplay
-                        amount={isTransfer ? tx.amount : (isIncome ? tx.amount : -tx.amount)}
-                        size="sm"
-                        weight="bold"
-                        colored={!isTransfer}
-                        showSign={!isTransfer}
-                      />
-                      {tx.category_name && (
-                        <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                          {tx.category_name}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Accounts Overview */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 600 }}>Accounts & Balances</h3>
-            <Link href="/accounts" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
-              Manage <ArrowRight size={14} />
-            </Link>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            {accounts.map((acc: any) => (
-              <Link
-                key={acc.id}
-                href={`/accounts?id=${acc.id}`}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0.6rem 0.75rem',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: 'var(--bg-subtle)',
-                }}
-                className="card-interactive"
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                  <div
-                    style={{
-                      width: '32px',
-                      height: '32px',
-                      borderRadius: 'var(--radius-md)',
-                      backgroundColor: `${acc.color || 'var(--brand-primary)'}22`,
-                      color: acc.color || 'var(--brand-primary)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    {acc.type === 'credit_card' ? <CreditCard size={16} /> : <Landmark size={16} />}
-                  </div>
-                  <div>
-                    <div style={{ fontWeight: 500, fontSize: '0.875rem' }}>{acc.name}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                      {acc.institution || acc.type}
-                      {acc.type === 'credit_card' && acc.credit_limit > 0 && ` • ${acc.utilizationRate}% used`}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ textAlign: 'right' }}>
-                  {(() => {
-                    const bal = acc.isLiability ? (acc.totalDebt ?? acc.current_balance) : acc.current_balance;
+          <div className="stack stack-lg rail">
+            {insights.length > 0 && (
+              <Panel title="Worth knowing" flush>
+                <div className="rows">
+                  {insights.map((insight, index) => {
+                    const { icon: Icon, className, label } = INSIGHT_ICONS[insight.type as keyof typeof INSIGHT_ICONS] ?? INSIGHT_ICONS.info;
                     return (
-                      <MoneyDisplay
-                        amount={bal}
-                        size="sm"
-                        weight="bold"
-                        colored={acc.type === 'credit_card' && bal > 0}
-                      />
+                      <div key={index} className="row" style={{ alignItems: 'flex-start' }}>
+                        <Icon size={16} className={className} aria-label={label} style={{ marginTop: 2 }} />
+                        <div className="row-main">
+                          <div className="row-title">{insight.title}</div>
+                          <div className="row-meta">{insight.description}</div>
+                        </div>
+                      </div>
                     );
-                  })()}
-                  {acc.type === 'credit_card' && (
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                      Limit: ₹{Math.round(acc.credit_limit / 100).toLocaleString('en-IN')}
+                  })}
+                </div>
+              </Panel>
+            )}
+
+            <Panel title="Coming up" flush action={<Link href="/subscriptions" className="link small">Subscriptions</Link>}>
+              {upcoming.length === 0 ? (
+                <p className="muted empty-sm">No bills due. Add subscriptions to see them here before they are charged.</p>
+              ) : (
+                <div className="rows">
+                  {upcoming.map(sub => (
+                    <div key={sub.id} className="row">
+                      <DateTile date={sub.next_billing_date} due={(daysUntil(sub.next_billing_date) ?? 1) <= 0} />
+                      <div className="row-main">
+                        <div className="row-title truncate">{sub.name}</div>
+                        <div className="row-meta">{formatDue(sub.next_billing_date)}</div>
+                      </div>
+                      <MoneyDisplay amount={sub.amount} />
                     </div>
-                  )}
+                  ))}
                 </div>
-              </Link>
-            ))}
+              )}
+            </Panel>
+
+            <Panel title="Accounts" flush action={<Link href="/accounts" className="link small">Manage</Link>}>
+              {accounts.length === 0 ? (
+                <p className="muted empty-sm">Add your first account to start tracking a balance.</p>
+              ) : (
+                <div className="rows">
+                  {accounts.map(account => (
+                    <div key={account.id} className="row">
+                      <Dot color={account.color} />
+                      <span className="row-main truncate">{account.name}</span>
+                      <MoneyDisplay amount={account.isLiability ? -account.current_balance : account.current_balance} currency={account.currency} whole />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Panel>
           </div>
         </div>
       </div>
+    </>
+  );
+}
 
-      {/* Budgets & Goals Quick Glance */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem' }}>
-        {/* Budgets */}
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 600 }}>Monthly Budgets</h3>
-            <Link href="/budgets" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 500 }}>
-              Details
-            </Link>
-          </div>
-          {budgets.length === 0 ? (
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>No budgets set yet.</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              {budgets.map((b: any) => (
-                <div key={b.id}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '0.25rem' }}>
-                    <span style={{ fontWeight: 500 }}>{b.category_name}</span>
-                    <span>
-                      ₹{Math.round(b.spent / 100).toLocaleString('en-IN')} / ₹{Math.round(b.amount / 100).toLocaleString('en-IN')}
-                    </span>
-                  </div>
-                  <div className="progress-bar-bg">
-                    <div
-                      className="progress-bar-fill"
-                      style={{
-                        width: `${Math.min(100, b.percentUsed)}%`,
-                        backgroundColor: b.isOverspent ? 'var(--color-expense)' : 'var(--color-income)',
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+/** Net worth, with what it is made of drawn to one scale: everything owned above everything owed. */
+function Position({ metrics }: { metrics: any }) {
+  const other = metrics.totalAssets - metrics.cashBalance - metrics.investmentBalance;
+  const loans = metrics.totalLiabilities - metrics.creditCardOutstanding;
+  const sides = [
+    {
+      label: 'You own',
+      total: metrics.totalAssets,
+      parts: [
+        { name: 'Cash and bank', value: metrics.cashBalance, color: 'var(--signal)' },
+        { name: 'Investments', value: metrics.investmentBalance, color: 'color-mix(in oklab, var(--signal) 52%, var(--on-deep))' },
+        { name: 'Other', value: other, color: 'color-mix(in oklab, var(--signal) 18%, var(--on-deep))' },
+      ],
+    },
+    {
+      label: 'You owe',
+      total: metrics.totalLiabilities,
+      parts: [
+        { name: 'Loans and EMIs', value: loans, color: 'var(--deep-owed)' },
+        { name: 'Credit cards', value: metrics.creditCardOutstanding, color: 'color-mix(in oklab, var(--deep-owed) 42%, var(--on-deep))' },
+      ],
+    },
+  ];
+  const scale = Math.max(metrics.totalAssets, metrics.totalLiabilities, 1);
 
-        {/* Goals */}
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 600 }}>Savings Goals</h3>
-            <Link href="/goals" style={{ fontSize: '0.8rem', color: 'var(--brand-primary)', fontWeight: 500 }}>
-              Details
-            </Link>
-          </div>
-          {goals.length === 0 ? (
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>No savings goals created.</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              {goals.map((g: any) => (
-                <div key={g.id}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '0.25rem' }}>
-                    <span style={{ fontWeight: 500 }}>{g.name}</span>
-                    <span style={{ fontWeight: 600 }}>{g.percent}%</span>
-                  </div>
-                  <div className="progress-bar-bg">
-                    <div
-                      className="progress-bar-fill"
-                      style={{
-                        width: `${g.percent}%`,
-                        backgroundColor: 'var(--brand-primary)',
-                      }}
-                    />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-                    <span>Target: ₹{Math.round(g.target_amount / 100).toLocaleString('en-IN')}</span>
-                    <span>Target Date: {formatDateDMY(g.target_date)}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+  return (
+    <section className="position">
+      <div>
+        <h2>Net worth</h2>
+        <div className="position-total"><RollContext value={true}><MoneyDisplay amount={metrics.netWorth} whole /></RollContext></div>
       </div>
-    </div>
+      <div className="position-sides">
+        {sides.map(side => (
+          <div key={side.label}>
+            <div className="spread">
+              <span>{side.label}</span>
+              <MoneyDisplay amount={side.total} whole className="strong" />
+            </div>
+            <div className="position-bar" aria-hidden>
+              {side.parts.filter(part => part.value > 0).map(part => (
+                <span key={part.name} title={`${part.name} ${formatWhole(part.value)}`} style={{ width: `${(part.value / scale) * 100}%`, background: part.color }} />
+              ))}
+            </div>
+            <div className="legend">
+              {side.parts.filter(part => part.value !== 0).map(part => (
+                <span key={part.name}>
+                  <i style={{ '--dot': part.color } as React.CSSProperties} />
+                  {part.name} <span className="num">{formatWhole(part.value)}</span>
+                </span>
+              ))}
+              {side.total === 0 && <span>Nothing recorded</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

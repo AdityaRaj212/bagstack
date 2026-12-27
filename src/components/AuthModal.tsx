@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '@/context/AppContext';
-import { Mail, Shield, CheckCircle2, ArrowRight, X, RotateCcw, Lock, AlertTriangle } from 'lucide-react';
+import { Modal, Field, Notice } from './ui';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -73,7 +73,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       if (process.env.NODE_ENV !== 'production' && !data.emailSent && data.devCode) {
         setDevOtpNotice({ code: data.devCode, error: data.smtpError });
-        showToast('Google SMTP rejected credentials. Fallback OTP provided on screen.', 'error');
+        showToast('The email could not be sent. The code is shown on screen.', 'error');
         // Auto-fill the code for testing convenience
         setDigits(data.devCode.split(''));
       } else {
@@ -185,7 +185,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!data.emailSent && data.devCode) {
         setDevOtpNotice({ code: data.devCode, error: data.smtpError });
         setDigits(data.devCode.split(''));
-        showToast('SMTP credentials rejected. Fresh fallback OTP loaded.', 'error');
+        showToast('The email could not be sent. The new code is shown on screen.', 'error');
       } else {
         setDevOtpNotice(null);
         showToast('A new 6-digit code was sent to your email');
@@ -196,219 +196,84 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div
-        className="modal-content"
-        onClick={e => e.stopPropagation()}
-        style={{
-          maxWidth: '440px',
-          width: '100%',
-          padding: '2rem',
-          backgroundColor: 'var(--bg-surface)',
-          border: '1px solid var(--border-strong)',
-          borderRadius: 'var(--radius-xl)',
-          boxShadow: 'var(--shadow-modal)',
-        }}
-      >
-        {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-            <div
-              style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: 'var(--radius-md)',
-                background: 'linear-gradient(135deg, var(--brand-primary), #8b5cf6)',
-                color: '#ffffff',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                boxShadow: '0 4px 12px rgba(79, 70, 229, 0.3)',
-              }}
-            >
-              <Lock size={18} />
-            </div>
-            <div>
-              <h2 style={{ fontSize: '1.15rem', fontWeight: 700, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>
-                {step === 'email' ? 'Sign in to Bagstack' : 'Verify Email Code'}
-              </h2>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                {step === 'email' ? 'Passwordless instant sign in with email OTP' : `Code sent to ${email}`}
-              </div>
-            </div>
-          </div>
-
-          <button className="btn-icon" onClick={onClose} aria-label="Close modal">
-            <X size={18} />
+  if (step === 'email') {
+    return (
+      <Modal
+        title="Sign in to Bagstack"
+        description="No password needed. New here? The same steps create your account."
+        size="sm"
+        onClose={onClose}
+        onSubmit={handleSendEmail}
+        footer={
+          <button type="submit" className="btn-primary btn-block" disabled={loading}>
+            {loading ? 'Sending code…' : 'Email me a code'}
           </button>
+        }
+      >
+        <Field label="Email address" error={errorMsg} hint="We’ll send a 6-digit code to this address.">
+          <input
+            type="email"
+            required
+            autoFocus
+            autoComplete="email"
+            className="form-input"
+            placeholder="name@example.com"
+            value={email}
+            onChange={e => setEmail(e.target.value)}
+          />
+        </Field>
+      </Modal>
+    );
+  }
+
+  const complete = digits.join('').length === 6;
+  return (
+    <Modal
+      title="Enter your code"
+      description={`Sent to ${email}`}
+      size="sm"
+      onClose={onClose}
+      footer={
+        <button type="button" className="btn-primary btn-block" disabled={loading || !complete} onClick={() => handleVerifyOtp(digits.join(''))}>
+          {loading ? 'Checking…' : 'Sign in'}
+        </button>
+      }
+    >
+      <div className="stack">
+        {errorMsg && <Notice tone="danger" role="alert">{errorMsg}</Notice>}
+
+        {process.env.NODE_ENV !== 'production' && devOtpNotice && (
+          <Notice tone="warning" title="Development only: the email was not sent">
+            The mail server refused the sign-in, so check the SMTP app password. Your code is <strong className="num">{devOtpNotice.code}</strong>, already filled in below.
+          </Notice>
+        )}
+
+        <div role="group" aria-label="6-digit code" onPaste={handlePaste} style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: '0.5rem' }}>
+          {digits.map((digit, idx) => (
+            <input
+              key={idx}
+              ref={el => { inputRefs.current[idx] = el; }}
+              type="text"
+              inputMode="numeric"
+              autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+              aria-label={`Digit ${idx + 1}`}
+              maxLength={1}
+              value={digit}
+              onChange={e => handleDigitChange(idx, e.target.value)}
+              onKeyDown={e => handleKeyDown(idx, e)}
+              className="form-input num"
+              style={{ height: 52, padding: 0, textAlign: 'center', fontSize: '1.375rem', fontWeight: 600 }}
+            />
+          ))}
         </div>
 
-        {/* Error Alert */}
-        {errorMsg && (
-          <div
-            style={{
-              padding: '0.75rem',
-              borderRadius: 'var(--radius-md)',
-              backgroundColor: 'rgba(239, 68, 68, 0.1)',
-              border: '1px solid rgba(239, 68, 68, 0.3)',
-              color: 'var(--color-expense)',
-              fontSize: '0.8125rem',
-              marginBottom: '1rem',
-            }}
-          >
-            {errorMsg}
-          </div>
-        )}
-
-        {step === 'email' ? (
-          /* Step 1: Email Input */
-          <form onSubmit={handleSendEmail} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            <div className="form-group">
-              <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <Mail size={13} /> EMAIL ADDRESS
-              </label>
-              <input
-                type="email"
-                required
-                autoFocus
-                className="form-input"
-                placeholder="name@example.com"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                style={{ fontSize: '0.95rem', padding: '0.75rem 1rem' }}
-              />
-              <span style={{ fontSize: '0.725rem', color: 'var(--text-muted)', marginTop: '4px' }}>
-                We will email a 6-digit verification code from <strong>adityaraj212.work@gmail.com</strong>.
-              </span>
-            </div>
-
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={loading}
-              style={{ padding: '0.75rem', fontSize: '0.9rem', justifyContent: 'center' }}
-            >
-              {loading ? 'Sending code...' : (
-                <>
-                  Continue with Email <ArrowRight size={16} />
-                </>
-              )}
-            </button>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.725rem', color: 'var(--text-muted)', justifyContent: 'center' }}>
-              <Shield size={13} /> Secure passwordless login • Zero spam
-            </div>
-          </form>
-        ) : (
-          /* Step 2: 6-Digit OTP Code Input */
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            {process.env.NODE_ENV !== 'production' && devOtpNotice && (
-              <div
-                style={{
-                  padding: '0.85rem',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: 'rgba(245, 158, 11, 0.12)',
-                  border: '1px solid rgba(245, 158, 11, 0.35)',
-                  color: '#d97706',
-                  fontSize: '0.78rem',
-                  lineHeight: 1.5,
-                }}
-              >
-                <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.35rem', color: '#f59e0b' }}>
-                  <AlertTriangle size={15} /> Google SMTP App Password Issue (535)
-                </div>
-                <div style={{ color: 'var(--text-secondary)' }}>
-                  Google rejected credentials for <strong>adityaraj212.work@gmail.com</strong> (535 Bad Credentials). Please ensure the App Password was generated while signed into that exact Google account.
-                </div>
-                <div style={{ marginTop: '0.65rem', padding: '0.5rem 0.75rem', backgroundColor: 'var(--bg-subtle)', borderRadius: '6px', textAlign: 'center', border: '1px dashed #f59e0b' }}>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Generated testing code:</span>
-                  <div style={{ fontSize: '1.2rem', fontWeight: 800, letterSpacing: '4px', color: 'var(--brand-primary)', marginTop: '2px' }}>
-                    {devOtpNotice.code}
-                  </div>
-                  <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Auto-filled below for instant testing</span>
-                </div>
-              </div>
-            )}
-
-            <div>
-              <label className="form-label" style={{ textAlign: 'center', display: 'block', marginBottom: '0.75rem' }}>
-                ENTER 6-DIGIT VERIFICATION CODE
-              </label>
-
-              {/* 6 Digit Input Boxes */}
-              <div
-                onPaste={handlePaste}
-                style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}
-              >
-                {digits.map((digit, idx) => (
-                   <input
-                     key={idx}
-                     ref={el => { inputRefs.current[idx] = el; }}
-                     type="text"
-                     inputMode="numeric"
-                     maxLength={1}
-                     value={digit}
-                     onChange={e => handleDigitChange(idx, e.target.value)}
-                     onKeyDown={e => handleKeyDown(idx, e)}
-                     onPaste={handlePaste}
-                     style={{
-                      width: '46px',
-                      height: '52px',
-                      textAlign: 'center',
-                      fontSize: '1.5rem',
-                      fontWeight: 700,
-                      fontFamily: 'monospace',
-                      backgroundColor: 'var(--bg-subtle)',
-                      border: digit ? '2px solid var(--brand-primary)' : '1px solid var(--border-default)',
-                      borderRadius: 'var(--radius-md)',
-                      color: 'var(--text-primary)',
-                      outline: 'none',
-                      transition: 'all 0.15s ease',
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem' }}>
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => setStep('email')}
-                style={{ padding: '4px 8px', fontSize: '0.75rem' }}
-              >
-                ← Change Email
-              </button>
-
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={handleResend}
-                disabled={countdown > 0}
-                style={{
-                  padding: '4px 8px',
-                  fontSize: '0.75rem',
-                  color: countdown > 0 ? 'var(--text-muted)' : 'var(--brand-primary)',
-                  cursor: countdown > 0 ? 'default' : 'pointer',
-                }}
-              >
-                {countdown > 0 ? `Resend in ${countdown}s` : 'Resend Code'}
-              </button>
-            </div>
-
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={loading || digits.join('').length !== 6}
-              onClick={() => handleVerifyOtp(digits.join(''))}
-              style={{ padding: '0.75rem', fontSize: '0.9rem', justifyContent: 'center' }}
-            >
-              {loading ? 'Verifying...' : 'Verify & Enter Workspace'}
-            </button>
-          </div>
-        )}
+        <div className="spread">
+          <button type="button" className="link" onClick={() => setStep('email')}>Use another email</button>
+          <button type="button" className="link" onClick={handleResend} disabled={countdown > 0}>
+            {countdown > 0 ? `Send again in ${countdown}s` : 'Send a new code'}
+          </button>
+        </div>
       </div>
-    </div>
+    </Modal>
   );
 };

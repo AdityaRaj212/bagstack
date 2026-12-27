@@ -40,6 +40,7 @@ export async function POST(req: Request) {
       color: body.color,
       notes: body.notes,
       includeInNetWorth: body.includeInNetWorth !== false,
+      isDefault: body.isDefault === true,
     });
 
     return NextResponse.json({ account }, { status: 201 });

@@ -3,10 +3,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/context/AppContext';
 import { AnswerCard } from '@/components/AnswerCard';
+import { RollContext } from '@/components/motion';
 import { MoneyDisplay } from '@/components/MoneyDisplay';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ReadingProgress, type Progress } from '@/components/ReadingProgress';
 import { StatementPrompt, type StatementIssue } from '@/components/StatementPrompt';
+import { Field, Notice, PageHeader, Panel, Segmented } from '@/components/ui';
 import { formatDateDMY } from '@/lib/date';
 import type { AnswerView } from '@/lib/ai/answer-view';
 import { minorToDecimalString } from '@/lib/ai/validation';
@@ -15,22 +17,7 @@ import { MAX_SCAN_PAGES, openScan, readPages } from '@/lib/scan-pages';
 import type { ScanPage } from '@/lib/ai/scan-reader';
 import { BANKS } from '@/lib/statements/banks'; // plain data; '@/lib/statements' would bring the PDF library into the page
 import type { ParseOptions } from '@/lib/statements/types';
-import {
-  Sparkles,
-  Send,
-  Upload,
-  Loader2,
-  CheckCircle2,
-  AlertTriangle,
-  XCircle,
-  Check,
-  Pencil,
-  SkipForward,
-  Trash2,
-  Undo2,
-  ShieldCheck,
-  FileText,
-} from 'lucide-react';
+import { Check, Loader2, Pencil, SkipForward, Trash2, Undo2 } from 'lucide-react';
 
 type Status = 'validated' | 'review' | 'posted' | 'skipped' | 'removed';
 interface Row {
@@ -89,12 +76,12 @@ const EXAMPLE_QUESTIONS = [
   "What's my total balance right now?",
 ];
 
-const RECON_COPY: Record<Batch['reconciliation']['status'], { icon: React.ElementType; color: string; bg: string; text: string }> = {
-  balanced: { icon: CheckCircle2, color: 'var(--color-income)', bg: 'var(--color-income-subtle)', text: 'Reconciled: opening balance + transactions = closing balance.' },
-  rounded: { icon: CheckCircle2, color: 'var(--color-income)', bg: 'var(--color-income-subtle)', text: 'The transactions add up to the printed total, which is rounded to a whole amount.' },
-  mismatch: { icon: XCircle, color: 'var(--color-expense)', bg: 'var(--color-expense-subtle)', text: 'Does not reconcile. Nothing can be posted until the rows match the document. Also check that you picked the right account: card and bank statements add up differently.' },
-  unverifiable: { icon: XCircle, color: 'var(--color-expense)', bg: 'var(--color-expense-subtle)', text: 'Could not verify: some amounts or balances failed to parse. Fix them to continue.' },
-  not_provided: { icon: AlertTriangle, color: 'var(--color-warning)', bg: 'var(--color-warning-subtle)', text: 'The opening or closing balance is not printed, so rows are checked against the running balance where there is one. Check that the last row here is also the last one in the document.' },
+const RECON_COPY: Record<Batch['reconciliation']['status'], { tone: 'success' | 'danger' | 'warning'; text: string }> = {
+  balanced: { tone: 'success', text: 'This statement adds up: opening balance plus transactions equals closing balance.' },
+  rounded: { tone: 'success', text: 'The transactions add up to the printed total, which is rounded to a whole amount.' },
+  mismatch: { tone: 'danger', text: 'This doesn’t add up. Nothing can be posted until the rows match the document. Also check that you picked the right account: card and bank statements add up differently.' },
+  unverifiable: { tone: 'danger', text: 'Some amounts or balances could not be read, so this can’t be checked. Fix them to continue.' },
+  not_provided: { tone: 'warning', text: 'The opening or closing balance is not printed, so rows are checked against the running balance where there is one. Check that the last row here is also the last one in the document.' },
 };
 
 /** A receipt has a total rather than balances. */
@@ -104,12 +91,12 @@ const RECEIPT_COPY: Partial<Record<Batch['reconciliation']['status'], string>> =
   not_provided: 'There is no single total to check against. Compare each row with your file, then approve it.',
 };
 
-const STATUS_STYLE: Record<Status, { label: string; color: string; bg: string }> = {
-  validated: { label: 'Validated', color: 'var(--color-income)', bg: 'var(--color-income-subtle)' },
-  review: { label: 'Review', color: 'var(--color-warning)', bg: 'var(--color-warning-subtle)' },
-  posted: { label: 'Posted', color: 'var(--brand-primary)', bg: 'var(--brand-light)' },
-  skipped: { label: 'Skipped', color: 'var(--text-muted)', bg: 'var(--bg-subtle)' },
-  removed: { label: 'Removed', color: 'var(--text-muted)', bg: 'var(--bg-subtle)' },
+const STATUS_BADGE: Record<Status, { label: string; className: string }> = {
+  validated: { label: 'Ready', className: 'badge badge-income' },
+  review: { label: 'Needs review', className: 'badge badge-warning' },
+  posted: { label: 'Posted', className: 'badge badge-transfer' },
+  skipped: { label: 'Skipped', className: 'badge' },
+  removed: { label: 'Removed', className: 'badge' },
 };
 
 async function postJson(url: string, body: unknown) {
@@ -407,323 +394,263 @@ export default function AssistantPage() {
   const recon = batch ? RECON_COPY[batch.reconciliation.status] : null;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <h1 style={{ fontSize: '1.5rem', fontWeight: 700, letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <Sparkles size={22} style={{ color: 'var(--brand-primary)' }} /> AI Assistant
-          </h1>
-          <p style={{ fontSize: '0.875rem', color: 'var(--text-muted)' }}>
-            Ask about your money, or import a statement or receipt. Nothing is added to your accounts until you approve it.
-          </p>
-        </div>
-        {status && (
-          <span className="badge badge-neutral" title="The AI models in use">
-            {modelNames.length > 1 ? `Questions: ${modelNames[0]} · Files: ${modelNames[1]}` : modelNames[0]}
-          </span>
-        )}
-      </div>
+    <>
+      <PageHeader title="Assistant" description="Ask about your money, or import a statement or receipt. Nothing is added to your accounts until you approve it." />
 
-      {/* Ask */}
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-        <div style={{ fontWeight: 600 }}>Ask about your money</div>
-        <form
-          onSubmit={e => {
-            e.preventDefault();
-            ask(question);
-          }}
-          style={{ display: 'flex', gap: '0.5rem' }}
-        >
-          <input
-            className="form-input"
-            value={question}
-            onChange={e => setQuestion(e.target.value)}
-            placeholder="How much did I spend on food last month?"
-            maxLength={500}
-            style={{ flex: 1 }}
-          />
-          <button className="btn-primary" type="submit" disabled={asking || !question.trim()}>
-            {asking ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />} Ask
-          </button>
-        </form>
-        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-          {EXAMPLE_QUESTIONS.map(q => (
-            <button key={q} className="tag-chip" style={{ cursor: 'pointer' }} onClick={() => ask(q)} disabled={asking}>
-              {q}
+      <div className="stack">
+        <Panel title="Ask a question">
+          <form className="cluster" style={{ flexWrap: 'nowrap' }} onSubmit={e => { e.preventDefault(); ask(question); }}>
+            <input className="form-input ask-input" style={{ flex: 1, minWidth: 0 }} aria-label="Your question" value={question} onChange={e => setQuestion(e.target.value)} placeholder={EXAMPLE_QUESTIONS[0]} maxLength={500} />
+            <button className="btn-primary" type="submit" disabled={asking || !question.trim()}>
+              {asking && <Loader2 size={16} className="animate-spin" aria-hidden />} Ask
             </button>
-          ))}
-        </div>
-        {answer && (
-          <div
-            role="status"
-            style={{
-              padding: '0.85rem 1rem',
-              borderRadius: 'var(--radius-md)',
-              backgroundColor: 'var(--bg-subtle)',
-              border: '1px solid var(--border-default)',
-              animation: 'fadeIn var(--transition-normal)',
-            }}
-          >
-            {answer.view ? <AnswerCard view={answer.view} /> : <div style={{ fontSize: '0.95rem', color: 'var(--text-secondary)' }}>{answer.answer}</div>}
+          </form>
+          <div className="question-list">
+            {EXAMPLE_QUESTIONS.map(q => (
+              <button key={q} type="button" onClick={() => ask(q)} disabled={asking}>{q}</button>
+            ))}
           </div>
-        )}
-      </div>
-
-      {/* Import */}
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-          <div style={{ fontWeight: 600 }}>Import a statement or receipt</div>
-          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <button className="btn-ghost" disabled={extracting} onClick={() => extract({ sample: { text: SAMPLE_STATEMENT, kind: 'statement' } })}>
-              <FileText size={14} /> Try sample statement
-            </button>
-            <button className="btn-ghost" disabled={extracting} onClick={() => extract({ sample: { text: SAMPLE_TAMPERED, kind: 'statement' } })}>
-              <AlertTriangle size={14} /> Try tampered statement
-            </button>
-            <button className="btn-ghost" disabled={extracting} onClick={() => extract({ sample: { text: SAMPLE_RECEIPT, kind: 'receipt' } })}>
-              <FileText size={14} /> Try sample receipt
-            </button>
-          </div>
-        </div>
-
-        <div className="form-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.75rem' }}>
-          <div className="form-group">
-            <label className="form-label">Post into account</label>
-            <select className="form-select" value={accountId} onChange={e => setAccountId(e.target.value)}>
-              {accounts.map(a => (
-                <option key={a.id} value={a.id}>{a.name}</option>
-              ))}
-            </select>
-          </div>
-          <div className="form-group">
-            <label className="form-label">Document type</label>
-            <select className="form-select" value={kind} onChange={e => { setKind(e.target.value as 'statement' | 'receipt'); setIssue(null); setFailure(null); }}>
-              <option value="statement">Bank or card statement</option>
-              <option value="receipt">Receipt or invoice</option>
-            </select>
-          </div>
-          {!isDemoMode && (
-            <div className="form-group">
-              <label className="form-label">File ({fileTypes.join(', ')})</label>
-              <input
-                key={fileInput}
-                className="form-input"
-                type="file"
-                disabled={extracting}
-                accept={fileTypes.map(type => (type === 'image' ? 'image/*' : `.${type.toLowerCase()}`)).join(',')}
-                onChange={e => chooseFile(e.target.files?.[0] ?? null)}
-              />
+          {asking && <p role="status" className="muted" style={{ marginTop: '1rem' }}>Looking through your records…</p>}
+          {answer && (
+            <div role="status" className="answer">
+              {answer.view ? <RollContext value={true}><AnswerCard view={answer.view} /></RollContext> : <p className="secondary">{answer.answer}</p>}
             </div>
           )}
-        </div>
-        {isDemoMode ? (
-          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-            The demo profile is shared by all visitors, so it only reads the samples above. Sign in to import your own documents.
-          </p>
-        ) : (
-          <>
-            {progress ? (
-              <ReadingProgress progress={progress} reader={modelName} />
-            ) : issue ? (
-              <StatementPrompt
-                key={issue.code}
-                issue={issue}
-                busy={extracting}
-                onAnswer={answerIssue}
-                onUseAi={hasModel ? () => setAiOpen(true) : undefined}
-                onReadAsReceipt={() => {
-                  setKind('receipt');
-                  extract({ as: 'receipt' });
-                }}
-                receiptReader={modelName}
-                warning={issue.code === 'looks_like_card' && selected && !isCard(selected) ? `“${selected.name}” is not a credit card. Choose the card this statement belongs to under “Post into account” first.` : undefined}
-                hint="Paste the statement's text below, or upload a CSV from your bank instead."
-              />
-            ) : (
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                {kind === 'statement' ? (
-                  <>
-                    Bank statements (PDF, CSV or text) are read by our own parser, not by AI. It knows the layouts of{' '}
-                    {new Intl.ListFormat('en-GB').format(BANKS.map(bank => bank.name))}, and tries other banks by their column headings.
-                    {hasModel && ` Photos go to ${modelName}.`}
-                  </>
-                ) : (
-                  `Every shop prints receipts differently, so they are read by ${modelName}.`
-                )}
-                {status?.imports.freeTier && ` ${FREE_TIER_WARNING}`}
-              </p>
-            )}
-            {failure && (
-              <div role="alert" style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', padding: '0.75rem 0.9rem', borderRadius: 'var(--radius-md)', fontSize: '0.85rem', color: 'var(--color-expense)', backgroundColor: 'var(--color-expense-subtle)', animation: 'fadeIn var(--transition-normal)' }}>
-                <XCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.6rem' }}>
-                  {failure}
-                  {scanStopped && (
-                    <button className="btn-secondary" type="button" disabled={extracting} onClick={() => readStatementPages()}>
-                      <Undo2 size={15} /> Try again
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            <textarea
-              className="form-input"
-              rows={4}
-              disabled={extracting}
-              value={pasted}
-              onChange={e => {
-                setPasted(e.target.value);
-                setIssue(null);
-                setFailure(null);
-                if (file) {
-                  // What was given last is what gets read
-                  chooseFile(null);
-                  setFileInput(n => n + 1);
-                }
-              }}
-              placeholder="…or paste statement / receipt text here"
-              style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem', resize: 'vertical' }}
-            />
-            <div>
-              <button className="btn-primary" onClick={() => extract()} disabled={extracting}>
-                {extracting ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />} {' '}
-                {extracting ? 'Reading document…' : 'Extract transactions'}
-              </button>
-            </div>
-          </>
-        )}
-      </div>
+        </Panel>
 
-      {/* Review queue */}
-      {batch && recon && (
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem', animation: 'fadeIn var(--transition-normal)' }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', padding: '0.75rem 0.9rem', borderRadius: 'var(--radius-md)', backgroundColor: recon.bg, color: recon.color }}>
-            <recon.icon size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-            <div style={{ fontSize: '0.85rem' }}>
-              <div style={{ fontWeight: 600 }}>
-                {batch.wrongAccountType
-                  ? `This looks like a ${batch.wrongAccountType === 'needs_card' ? 'credit card' : 'bank account'} statement, but you chose “${batchAccount?.name ?? 'another account'}”, which is ${batch.wrongAccountType === 'needs_card' ? 'not a credit card' : 'a credit card'}.`
-                  : (batch.sourceKind === 'receipt' && RECEIPT_COPY[batch.reconciliation.status]) || recon.text}
+        <Panel title="Import a statement or receipt">
+          <div className="stack">
+            <div className="form-row form-row-stack">
+              <Field label="Post into account">
+                <select className="form-select" value={accountId} onChange={e => setAccountId(e.target.value)}>
+                  {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </Field>
+              <div className="form-group">
+                <span className="form-label">Document</span>
+                <Segmented
+                  block
+                  label="Document type"
+                  value={kind}
+                  onChange={next => { setKind(next); setIssue(null); setFailure(null); }}
+                  options={[{ value: 'statement', label: 'Statement' }, { value: 'receipt', label: 'Receipt or invoice' }]}
+                />
               </div>
-              {batch.wrongAccountType && counts.posted === 0 && (
-                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', margin: '0.5rem 0' }}>
-                  {otherAccounts.length ? (
+            </div>
+
+            {isDemoMode ? (
+              <Notice tone="info">The demo profile is shared by all visitors, so it only reads the samples below. Sign in to import your own documents.</Notice>
+            ) : (
+              <>
+                <div className="form-row form-row-stack">
+                  <Field label="File" hint={`${new Intl.ListFormat('en-GB', { type: 'disjunction' }).format(fileTypes)}, up to 8 MB`}>
+                    <input
+                      key={fileInput}
+                      className="form-input"
+                      type="file"
+                      disabled={extracting}
+                      accept={fileTypes.map(type => (type === 'image' ? 'image/*' : `.${type.toLowerCase()}`)).join(',')}
+                      onChange={e => chooseFile(e.target.files?.[0] ?? null)}
+                    />
+                  </Field>
+                  <Field label="Or paste its text">
+                    <textarea
+                      className="form-input"
+                      rows={2}
+                      disabled={extracting}
+                      value={pasted}
+                      onChange={e => {
+                        setPasted(e.target.value);
+                        setIssue(null);
+                        setFailure(null);
+                        if (file) {
+                          // What was given last is what gets read
+                          chooseFile(null);
+                          setFileInput(n => n + 1);
+                        }
+                      }}
+                      style={{ resize: 'vertical' }}
+                    />
+                  </Field>
+                </div>
+
+                {progress ? (
+                  <ReadingProgress progress={progress} reader={modelName} />
+                ) : issue ? (
+                  <StatementPrompt
+                    key={issue.code}
+                    issue={issue}
+                    busy={extracting}
+                    onAnswer={answerIssue}
+                    onUseAi={hasModel ? () => setAiOpen(true) : undefined}
+                    onReadAsReceipt={() => {
+                      setKind('receipt');
+                      extract({ as: 'receipt' });
+                    }}
+                    receiptReader={modelName}
+                    warning={issue.code === 'looks_like_card' && selected && !isCard(selected) ? `“${selected.name}” is not a credit card. Choose the card this statement belongs to under “Post into account” first.` : undefined}
+                    hint="Paste the statement's text above, or upload a CSV from your bank instead."
+                  />
+                ) : null}
+
+                {failure && (
+                  <Notice tone="danger" role="alert">
+                    <p>{failure}</p>
+                    {scanStopped && (
+                      <button className="btn-secondary btn-sm" type="button" style={{ marginTop: '0.625rem' }} disabled={extracting} onClick={() => readStatementPages()}>Try again</button>
+                    )}
+                  </Notice>
+                )}
+
+                <div className="cluster">
+                  <button type="button" className="btn-primary" onClick={() => extract()} disabled={extracting}>
+                    {extracting && <Loader2 size={16} className="animate-spin" aria-hidden />}
+                    {extracting ? 'Reading…' : 'Read document'}
+                  </button>
+                </div>
+
+                <p className="small muted" style={{ maxWidth: '75ch' }}>
+                  {kind === 'statement' ? (
                     <>
-                      <select className="form-select" aria-label="Move these rows to" value="" disabled={changingAccount} onChange={e => changeAccount(e.target.value)} style={{ width: 'auto', maxWidth: '100%' }}>
-                        <option value="" disabled>Choose the right account…</option>
-                        {otherAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                      </select>
-                      {changingAccount && <Loader2 size={16} className="animate-spin" />}
-                      <span style={{ color: 'var(--text-secondary)' }}>The file is not read again.</span>
+                      Bank statements (PDF, CSV or text) are read by our own parser, not by AI. It knows the layouts of{' '}
+                      {new Intl.ListFormat('en-GB').format(BANKS.map(bank => bank.name))}, and tries other banks by their column headings.
+                      {hasModel && ` Photos go to ${modelName}.`}
                     </>
                   ) : (
-                    <span style={{ color: 'var(--text-secondary)' }}>Add that account on the Accounts page first, then import the file again.</span>
+                    `Every shop prints receipts differently, so they are read by ${modelName}.`
                   )}
-                </div>
-              )}
-              {batch.openingBalance !== null && batch.closingBalance !== null && (
-                <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
-                  Opening <MoneyDisplay amount={batch.openingBalance} currency={currency} size="xs" /> · Closing{' '}
-                  <MoneyDisplay amount={batch.closingBalance} currency={currency} size="xs" />
-                  {batch.reconciliation.diff && batch.reconciliation.status === 'mismatch' && !batch.wrongAccountType ? (
-                    <> · Off by <MoneyDisplay amount={batch.reconciliation.diff} currency={currency} size="xs" /></>
-                  ) : null}
-                </div>
-              )}
+                  {status?.imports.freeTier && ` ${FREE_TIER_WARNING}`}
+                </p>
+              </>
+            )}
+
+            <div className="cluster small">
+              <span className="muted">Try it with made-up data:</span>
+              <button type="button" className="link" disabled={extracting} onClick={() => extract({ sample: { text: SAMPLE_STATEMENT, kind: 'statement' } })}>a statement</button>
+              <button type="button" className="link" disabled={extracting} onClick={() => extract({ sample: { text: SAMPLE_TAMPERED, kind: 'statement' } })}>a tampered statement</button>
+              <button type="button" className="link" disabled={extracting} onClick={() => extract({ sample: { text: SAMPLE_RECEIPT, kind: 'receipt' } })}>a receipt</button>
             </div>
           </div>
+        </Panel>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              {counts.validated} validated · {counts.review} in review · {counts.posted} posted · read{' '}
-              {batch.provider === 'parser' ? `as ${batch.model}` : `by ${batch.provider === 'offline' ? 'offline rules' : batch.model}`}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-              {counts.review > 0 && counts.review < batch.rows.length && (
-                <button className="btn-ghost" aria-pressed={reviewOnly} onClick={() => setReviewOnly(on => !on)}>
-                  {reviewOnly ? 'Show all rows' : 'Show only rows in review'}
-                </button>
-              )}
-              {unverified > 1 && (
-                <button className="btn-ghost" disabled={approving || posting !== null} title="The file prints no balance or total to check them against. Compare them with it first." onClick={approveUnverified}>
-                  {approving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />} Approve these {unverified} rows
-                </button>
-              )}
-              {batch.provider === 'parser' && hasModel && !fileLocked && file !== null && file === batchFile && counts.posted === 0 && (
-                <button className="btn-ghost" disabled={extracting} onClick={() => setAiOpen(true)}>
-                  <Sparkles size={14} /> Not right? Read with AI
-                </button>
-              )}
-              <button className="btn-primary" disabled={validatedRows.length === 0 || posting !== null} onClick={() => setConfirmOpen(true)}>
-                <ShieldCheck size={16} /> Post {validatedRows.length} validated row{validatedRows.length === 1 ? '' : 's'}
-              </button>
-            </div>
-          </div>
+        {batch && recon && (
+          <Panel
+            title="Check before posting"
+            note={`Read ${batch.provider === 'parser' ? `as ${batch.model}` : `by ${batch.provider === 'offline' ? 'offline rules' : batch.model}`}`}
+            flush
+          >
+            <div className="stack panel-body" style={{ paddingTop: 0 }}>
+              <Notice
+                tone={recon.tone}
+                title={batch.wrongAccountType
+                  ? `This looks like a ${batch.wrongAccountType === 'needs_card' ? 'credit card' : 'bank account'} statement, but you chose “${batchAccount?.name ?? 'another account'}”, which is ${batch.wrongAccountType === 'needs_card' ? 'not a credit card' : 'a credit card'}.`
+                  : (batch.sourceKind === 'receipt' && RECEIPT_COPY[batch.reconciliation.status]) || recon.text}
+              >
+                {batch.wrongAccountType && counts.posted === 0 && (
+                  <div className="cluster" style={{ margin: '0.5rem 0' }}>
+                    {otherAccounts.length ? (
+                      <>
+                        <select className="form-select" aria-label="Move these rows to" value="" disabled={changingAccount} onChange={e => changeAccount(e.target.value)} style={{ width: 'auto', maxWidth: '100%' }}>
+                          <option value="" disabled>Choose the right account…</option>
+                          {otherAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                        </select>
+                        {changingAccount && <Loader2 size={16} className="animate-spin" aria-hidden />}
+                        <span>The file is not read again.</span>
+                      </>
+                    ) : (
+                      <span>Add that account on the Accounts page first, then import the file again.</span>
+                    )}
+                  </div>
+                )}
+                {batch.openingBalance !== null && batch.closingBalance !== null && (
+                  <div className="cluster num" style={{ columnGap: '1.25rem', marginTop: '0.25rem' }}>
+                    <span>Opening <MoneyDisplay amount={batch.openingBalance} currency={currency} className="strong" /></span>
+                    <span>Closing <MoneyDisplay amount={batch.closingBalance} currency={currency} className="strong" /></span>
+                    {batch.reconciliation.diff && batch.reconciliation.status === 'mismatch' && !batch.wrongAccountType ? (
+                      <span>Off by <MoneyDisplay amount={batch.reconciliation.diff} currency={currency} className="strong" /></span>
+                    ) : null}
+                  </div>
+                )}
+              </Notice>
 
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
-              <thead>
-                <tr style={{ textAlign: 'left', color: 'var(--text-muted)', fontSize: '0.72rem', textTransform: 'uppercase' }}>
-                  <th style={{ padding: '0.5rem' }}>Status</th>
-                  <th style={{ padding: '0.5rem' }}>Date</th>
-                  <th style={{ padding: '0.5rem' }}>Merchant</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'right' }}>Amount</th>
-                  <th style={{ padding: '0.5rem' }}>Category</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {listed.slice(0, shown).map(row => {
-                  const st = STATUS_STYLE[row.status];
-                  const isEditing = editing?.id === row.id;
-                  const locked = row.status === 'posted';
-                  const dim = row.status === 'skipped' || row.status === 'removed';
-                  return (
-                    <React.Fragment key={row.id}>
-                      <tr style={{ borderTop: '1px solid var(--border-subtle)', opacity: busyRow === row.id ? 0.5 : dim ? 0.55 : 1, transition: 'opacity var(--transition-fast)' }}>
-                        <td style={{ padding: '0.55rem 0.5rem' }}>
-                          <span className="badge" style={{ color: st.color, backgroundColor: st.bg }}>{st.label}</span>
-                        </td>
+              <div className="spread" style={{ flexWrap: 'wrap' }}>
+                <div className="muted num" role="status">{counts.validated} ready, {counts.review} to review, {counts.posted} posted</div>
+                <div className="cluster">
+                  {counts.review > 0 && counts.review < batch.rows.length && (
+                    <button type="button" className="btn-ghost" aria-pressed={reviewOnly} onClick={() => setReviewOnly(on => !on)}>
+                      {reviewOnly ? 'Show all rows' : 'Show only rows to review'}
+                    </button>
+                  )}
+                  {batch.provider === 'parser' && hasModel && !fileLocked && file !== null && file === batchFile && counts.posted === 0 && (
+                    <button type="button" className="btn-ghost" disabled={extracting} onClick={() => setAiOpen(true)}>Not right? Read with AI</button>
+                  )}
+                  {unverified > 1 && (
+                    <button type="button" className="btn-secondary" disabled={approving || posting !== null} title="The file prints no balance or total to check them against. Compare them with it first." onClick={approveUnverified}>
+                      {approving && <Loader2 size={14} className="animate-spin" aria-hidden />} Approve these {unverified} rows
+                    </button>
+                  )}
+                  <button type="button" className="btn-primary" disabled={validatedRows.length === 0 || posting !== null} onClick={() => setConfirmOpen(true)}>
+                    Post {validatedRows.length} {validatedRows.length === 1 ? 'transaction' : 'transactions'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="table-wrap" style={{ borderTop: '1px solid var(--border-subtle)' }}>
+              <table className="table review-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Payee</th>
+                    <th scope="col" className="right">Amount</th>
+                    <th scope="col">Category</th>
+                    <th scope="col">Status</th>
+                    <th scope="col"><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {listed.slice(0, shown).map(row => {
+                    const badge = STATUS_BADGE[row.status];
+                    const isEditing = editing?.id === row.id;
+                    const locked = row.status === 'posted';
+                    const dim = row.status === 'skipped' || row.status === 'removed';
+                    const what = row.merchant || 'this row';
+                    return (
+                      <tr key={row.id} style={{ opacity: busyRow === row.id ? 0.5 : dim ? 0.6 : 1, transition: 'opacity var(--transition-fast)' }}>
                         {isEditing ? (
                           <>
-                            <td style={{ padding: '0.4rem' }}>
-                              <input className="form-input" type="date" value={editing.date} onChange={e => setEditing({ ...editing, date: e.target.value })} />
-                            </td>
-                            <td style={{ padding: '0.4rem' }}>
-                              <input className="form-input" value={editing.merchant} onChange={e => setEditing({ ...editing, merchant: e.target.value })} />
-                            </td>
-                            <td style={{ padding: '0.4rem' }}>
-                              <div style={{ display: 'flex', gap: '0.3rem' }}>
-                                <select className="form-select" value={editing.direction} onChange={e => setEditing({ ...editing, direction: e.target.value as 'debit' | 'credit' })}>
+                            <td><input className="form-input" type="date" aria-label="Date" value={editing.date} onChange={e => setEditing({ ...editing, date: e.target.value })} /></td>
+                            <td><input className="form-input" aria-label="Payee" value={editing.merchant} onChange={e => setEditing({ ...editing, merchant: e.target.value })} /></td>
+                            <td>
+                              <div className="cluster" style={{ flexWrap: 'nowrap', gap: '0.375rem', justifyContent: 'flex-end' }}>
+                                <select className="form-select" aria-label="Money in or out" style={{ width: 'auto' }} value={editing.direction} onChange={e => setEditing({ ...editing, direction: e.target.value as 'debit' | 'credit' })}>
                                   <option value="debit">Out</option>
                                   <option value="credit">In</option>
                                 </select>
-                                <input className="form-input" inputMode="decimal" value={editing.amount} onChange={e => setEditing({ ...editing, amount: e.target.value })} style={{ width: 110 }} />
+                                <input className="form-input num" aria-label="Amount" inputMode="decimal" value={editing.amount} onChange={e => setEditing({ ...editing, amount: e.target.value })} style={{ width: 110 }} />
                               </div>
                             </td>
                           </>
                         ) : (
                           <>
-                            <td style={{ padding: '0.55rem 0.5rem', whiteSpace: 'nowrap' }}>{row.date ? formatDateDMY(row.date) : '—'}</td>
-                            <td style={{ padding: '0.55rem 0.5rem', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={row.merchant}>
-                              {row.merchant || '—'}
-                              {row.narration && row.narration !== row.merchant && (
-                                <div title={row.narration} style={{ fontSize: '0.7rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.narration}</div>
-                              )}
+                            <td className="num" style={{ whiteSpace: 'nowrap' }}>{row.date ? formatDateDMY(row.date) : <span className="negative">No date</span>}</td>
+                            <td style={{ maxWidth: 280 }}>
+                              <div className="truncate strong" title={row.merchant}>{row.merchant || 'No name'}</div>
+                              {row.narration && row.narration !== row.merchant && <div className="truncate small muted" title={row.narration}>{row.narration}</div>}
                             </td>
-                            <td style={{ padding: '0.55rem 0.5rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <td className="right" style={{ whiteSpace: 'nowrap' }}>
                               {row.amount !== null ? (
-                                <MoneyDisplay amount={row.direction === 'credit' ? row.amount : -row.amount} currency={currency} showSign colored size="sm" />
+                                <MoneyDisplay amount={row.direction === 'credit' ? row.amount : -row.amount} currency={currency} showSign tone="flow" />
                               ) : (
-                                <span style={{ color: 'var(--color-expense)' }}>unreadable</span>
+                                <span className="negative">Unreadable</span>
                               )}
                             </td>
                           </>
                         )}
-                        <td style={{ padding: '0.4rem' }}>
+                        <td>
                           <select
                             className="form-select"
+                            aria-label={`Category for ${what}`}
                             value={row.categoryId ?? ''}
                             disabled={locked || dim}
                             onChange={e => rowAction(row.id, { action: 'edit', categoryId: e.target.value || null })}
@@ -732,97 +659,74 @@ export default function AssistantPage() {
                             <option value="">Uncategorized</option>
                             {categoryOptions[row.direction]}
                           </select>
-                          {row.categorySource === 'llm' && <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginTop: 2 }}>suggested by model</div>}
+                          {row.categorySource === 'llm' && <div className="small muted">Suggested by AI</div>}
                         </td>
-                        <td style={{ padding: '0.4rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <td style={{ minWidth: 140 }}>
+                          <span className={badge.className}>{badge.label}</span>
+                          {!dim && !locked && row.reasons.map(reason => (
+                            <div key={reason.code} className={`small ${reason.soft ? 'secondary' : 'negative'}`} style={{ marginTop: '0.1875rem' }}>{reason.label}</div>
+                          ))}
+                        </td>
+                        <td className="right" style={{ whiteSpace: 'nowrap' }}>
                           {isEditing ? (
                             <>
-                              <button className="btn-icon" title="Save and re-validate" onClick={() => rowAction(row.id, { action: 'edit', date: editing.date, amount: editing.amount, merchant: editing.merchant, direction: editing.direction })}>
-                                <Check size={15} />
-                              </button>
-                              <button className="btn-icon" title="Cancel" onClick={() => setEditing(null)}>
-                                <Undo2 size={15} />
-                              </button>
+                              <button type="button" className="btn-icon" title="Save and check again" aria-label="Save and check again" onClick={() => rowAction(row.id, { action: 'edit', date: editing.date, amount: editing.amount, merchant: editing.merchant, direction: editing.direction })}><Check size={15} /></button>
+                              <button type="button" className="btn-icon" title="Cancel" aria-label="Cancel" onClick={() => setEditing(null)}><Undo2 size={15} /></button>
                             </>
                           ) : locked ? null : dim ? (
-                            <button className="btn-icon" title="Restore" onClick={() => rowAction(row.id, { action: 'restore' })}>
-                              <Undo2 size={15} />
-                            </button>
+                            <button type="button" className="btn-icon" title="Restore" aria-label={`Restore ${what}`} onClick={() => rowAction(row.id, { action: 'restore' })}><Undo2 size={15} /></button>
                           ) : (
                             <>
                               {row.approvable && (
-                                <button className="btn-icon" title="Approve after checking" onClick={() => rowAction(row.id, { action: 'approve' })}>
-                                  <Check size={15} />
-                                </button>
+                                <button type="button" className="btn-icon" title="Approve after checking" aria-label={`Approve ${what} after checking`} onClick={() => rowAction(row.id, { action: 'approve' })}><Check size={15} /></button>
                               )}
                               <button
+                                type="button"
                                 className="btn-icon"
                                 title="Edit to match the document"
-                                onClick={() =>
-                                  setEditing({ id: row.id, date: row.date ?? '', amount: row.amount !== null ? minorToDecimalString(row.amount, currency) : '', merchant: row.merchant, direction: row.direction })
-                                }
+                                aria-label={`Edit ${what} to match the document`}
+                                onClick={() => setEditing({ id: row.id, date: row.date ?? '', amount: row.amount !== null ? minorToDecimalString(row.amount, currency) : '', merchant: row.merchant, direction: row.direction })}
                               >
                                 <Pencil size={15} />
                               </button>
-                              <button className="btn-icon" title="Skip (real row, don't post)" onClick={() => rowAction(row.id, { action: 'skip' })}>
-                                <SkipForward size={15} />
-                              </button>
-                              <button className="btn-icon" title="Remove (not in the document)" onClick={() => rowAction(row.id, { action: 'remove' })}>
-                                <Trash2 size={15} />
-                              </button>
+                              <button type="button" className="btn-icon" title="Skip (real row, don't post)" aria-label={`Skip ${what}: a real row, but don't post it`} onClick={() => rowAction(row.id, { action: 'skip' })}><SkipForward size={15} /></button>
+                              <button type="button" className="btn-icon" title="Remove (not in the document)" aria-label={`Remove ${what}: not in the document`} onClick={() => rowAction(row.id, { action: 'remove' })}><Trash2 size={15} /></button>
                             </>
                           )}
                         </td>
                       </tr>
-                      {row.reasons.length > 0 && !dim && row.status !== 'posted' && (
-                        <tr>
-                          <td />
-                          <td colSpan={5} style={{ padding: '0 0.5rem 0.55rem' }}>
-                            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                              {row.reasons.map(r => (
-                                <span
-                                  key={r.code}
-                                  style={{
-                                    fontSize: '0.7rem',
-                                    padding: '0.1rem 0.45rem',
-                                    borderRadius: 'var(--radius-full)',
-                                    color: r.soft ? 'var(--color-warning)' : 'var(--color-expense)',
-                                    backgroundColor: r.soft ? 'var(--color-warning-subtle)' : 'var(--color-expense-subtle)',
-                                  }}
-                                >
-                                  {r.label}
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {listed.length > shown && (
-            <div style={{ textAlign: 'center' }}>
-              <button className="btn-ghost" onClick={() => setShown(n => n + ROWS_SHOWN)}>
-                Show {Math.min(ROWS_SHOWN, listed.length - shown)} more of {listed.length} rows
-              </button>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          )}
-        </div>
-      )}
+            {listed.length > shown && (
+              <div className="panel-foot">
+                <button type="button" className="btn-ghost" onClick={() => setShown(n => n + ROWS_SHOWN)}>
+                  Show {Math.min(ROWS_SHOWN, listed.length - shown)} more of {listed.length} rows
+                </button>
+              </div>
+            )}
+          </Panel>
+        )}
+
+        {status && (
+          <p className="small muted">
+            {modelNames.length > 1 ? `Questions are answered with ${modelNames[0]}. Files that need AI are read by ${modelNames[1]}.` : `AI in use: ${modelNames[0]}.`}
+          </p>
+        )}
+      </div>
 
       <ConfirmDialog
         isOpen={confirmOpen}
-        title="Post validated transactions?"
+        title="Post these transactions?"
         message={
           posting
             ? `Posted ${posting.done} of ${posting.total}. Keep this page open.`
-            : `${validatedRows.length} row${validatedRows.length === 1 ? '' : 's'} passed every check and will be added to your ledger.`
+            : `${validatedRows.length} row${validatedRows.length === 1 ? '' : 's'} passed every check and will be added to “${batchAccount?.name ?? 'your account'}”.`
         }
-        details="Rows still in review stay in the queue. Each row is re-validated on the server immediately before posting."
-        confirmText="Post to ledger"
+        details="Rows that need review stay here. Every row is checked once more just before it is posted."
+        confirmText="Post"
         variant="info"
         isLoading={posting !== null}
         onConfirm={confirmPost}
@@ -842,6 +746,6 @@ export default function AssistantPage() {
         }}
         onCancel={() => setAiOpen(false)}
       />
-    </div>
+    </>
   );
 }

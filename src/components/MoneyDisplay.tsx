@@ -1,16 +1,23 @@
 'use client';
 
 import React from 'react';
-import { formatMoney } from '@/lib/money';
+import { formatMoney, formatWhole } from '@/lib/money';
+import { Rolling, useRolls } from './motion';
 
 interface MoneyDisplayProps {
-  amount: number; // minor units (e.g. paise)
+  /** Minor units, e.g. paise. */
+  amount: number;
   currency?: string;
   showSign?: boolean;
+  /** Lakhs and crores in short form. */
   compact?: boolean;
-  colored?: boolean;
-  size?: 'xs' | 'sm' | 'base' | 'lg' | 'xl' | '2xl' | '3xl';
-  weight?: 'normal' | 'medium' | 'semibold' | 'bold';
+  /** Rounded to whole units, for summaries. */
+  whole?: boolean;
+  /**
+   * `flow` colours money coming in and leaves spending in plain ink.
+   * `gain` colours both ways, for figures where below zero is bad news.
+   */
+  tone?: 'none' | 'flow' | 'gain';
   className?: string;
 }
 
@@ -19,49 +26,12 @@ export const MoneyDisplay: React.FC<MoneyDisplayProps> = ({
   currency = 'INR',
   showSign = false,
   compact = false,
-  colored = false,
-  size = 'base',
-  weight = 'semibold',
+  whole = false,
+  tone = 'none',
   className = '',
 }) => {
-  const formatted = formatMoney(amount, currency, { showSign, compact });
-
-  const fontSizeMap = {
-    xs: '0.75rem',
-    sm: '0.875rem',
-    base: '1rem',
-    lg: '1.25rem',
-    xl: '1.5rem',
-    '2xl': '2rem',
-    '3xl': '2.5rem',
-  };
-
-  const fontWeightMap = {
-    normal: 400,
-    medium: 500,
-    semibold: 600,
-    bold: 700,
-  };
-
-  let colorStyle = 'inherit';
-  if (colored) {
-    if (amount > 0) colorStyle = 'var(--color-income)';
-    else if (amount < 0) colorStyle = 'var(--color-expense)';
-  }
-
-  return (
-    <span
-      className={className}
-      style={{
-        fontSize: fontSizeMap[size],
-        fontWeight: fontWeightMap[weight],
-        color: colorStyle,
-        letterSpacing: '-0.02em',
-        fontVariantNumeric: 'tabular-nums',
-        display: 'inline-block',
-      }}
-    >
-      {formatted}
-    </span>
-  );
+  const rolls = useRolls();
+  const text = whole ? formatWhole(amount, currency, { showSign, compact }) : formatMoney(amount, currency, { showSign, compact }).replace('-', '−');
+  const colour = tone !== 'none' && amount > 0 ? 'income' : tone === 'gain' && amount < 0 ? 'negative' : '';
+  return <span className={`num ${colour} ${className}`}>{rolls ? <Rolling text={text} /> : text}</span>;
 };
