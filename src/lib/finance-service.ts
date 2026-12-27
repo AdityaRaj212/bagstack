@@ -449,6 +449,9 @@ export class FinanceService {
   }
 
   deleteTag(userId: string, id: string) {
+    const existing = this.db.prepare('SELECT id FROM tags WHERE id = ? AND user_id = ?').get(id, userId);
+    if (!existing) throw new Error('Tag not found');
+
     this.db.prepare('DELETE FROM transaction_tags WHERE tag_id = ?').run(id);
     this.db.prepare('DELETE FROM tags WHERE id = ? AND user_id = ?').run(id, userId);
     return { success: true };
