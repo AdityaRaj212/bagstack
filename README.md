@@ -47,6 +47,7 @@
 - **Shared Components**: Dialogs, fields, menus, meters and page structure live in `src/components/ui.tsx`, charts in `src/components/charts.tsx`. New pages should use these.
 - **Date Picker**: Calendar with keyboard support and quick choices (*Today*, *Yesterday*, *In a week*, *In a month*).
 - **Confirmation Dialogs**: Deleting an account, profile, goal, budget, category, tag or subscription, and signing out, asks first.
+- **Help**: A form in the sidebar, the mobile menu, search and the homepage emails a problem, feature idea or question to `SUPPORT_EMAIL` (default: `SMTP_USER`), through the same mail settings as sign-in codes. It is rate limited and attaches no financial data.
 
 ### 🔐 Passwordless Authentication & Instant Demo Sandbox
 - **Email OTP Verification**: Cryptographic 6-digit one-time code sent via Gmail SMTP, stored as SHA-256 hashes with 10-minute expiration and rate limiting.

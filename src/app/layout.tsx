@@ -7,6 +7,7 @@ import { TransactionModal } from '@/components/TransactionModal';
 import { CommandPalette } from '@/components/CommandPalette';
 import { ImportModal } from '@/components/ImportModal';
 import { AccountModal } from '@/components/AccountModal';
+import { HelpModal } from '@/components/Help';
 import { GlobalCategoryModal } from '@/components/CategoryModal';
 import { ToastContainer } from '@/components/ToastContainer';
 import { Analytics } from '@vercel/analytics/next';
@@ -70,6 +71,7 @@ export default function RootLayout({
           <CommandPalette />
           <ImportModal />
           <AccountModal />
+          <HelpModal />
           <GlobalCategoryModal />
           <ToastContainer />
         </AppProvider>

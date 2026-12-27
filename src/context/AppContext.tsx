@@ -57,6 +57,9 @@ interface AppContextType {
   isImportModalOpen: boolean;
   openImportModal: () => void;
   closeImportModal: () => void;
+  isHelpOpen: boolean;
+  openHelp: () => void;
+  closeHelp: () => void;
   transactionModalType: 'expense' | 'income' | 'transfer';
   preselectedAccountId?: string;
   toasts: Toast[];
@@ -101,6 +104,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [editingTransaction, setEditingTransaction] = useState<any>(null);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [asyncOpCount, setAsyncOpCount] = useState(0);
@@ -281,6 +285,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const openImportModal = useCallback(() => setIsImportModalOpen(true), []);
   const closeImportModal = useCallback(() => setIsImportModalOpen(false), []);
 
+  const openHelp = useCallback(() => setIsHelpOpen(true), []);
+  const closeHelp = useCallback(() => setIsHelpOpen(false), []);
+
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -457,6 +464,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         isImportModalOpen,
         openImportModal,
         closeImportModal,
+        isHelpOpen,
+        openHelp,
+        closeHelp,
         transactionModalType,
         preselectedAccountId,
         toasts,

@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, XCircle } from 'lucide-react';
 import { BrandMark } from './BrandMark';
+import { HelpSection } from './Help';
 import { BillsLoop, DemoPlayer, GoalLoop, LoanLoop, MonthLoop, PlayButton, usePlaying } from './LandingDemo';
 import { MoneyDisplay } from './MoneyDisplay';
 import { Segmented } from './ui';
@@ -87,6 +88,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onOpenAuth, onEnterDem
         <header className="landing-wrap landing-head">
           <span className="brand"><BrandMark size={32} inverse /> Bagstack</span>
           <span className="cluster">
+            <a className="btn-ghost only-wide" href="#help">Help</a>
             <button type="button" className="btn-ghost only-wide" onClick={onEnterDemo}>Open the demo</button>
             <button type="button" className="btn-ink" onClick={onOpenAuth}>Sign in</button>
           </span>
@@ -148,6 +150,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onOpenAuth, onEnterDem
             <StatementCheck />
           </div>
         </section>
+
+        <HelpSection />
 
         <section className="landing-wrap landing-end">
           <h2>Try it with sample data first</h2>

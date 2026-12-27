@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import {
   ArrowLeftRight,
   BarChart3,
+  CircleHelp,
   Download,
   HandCoins,
   Landmark,
@@ -74,7 +75,7 @@ export function resultEntries(results: SearchResults | null, go: (href: string) 
 
 const Palette = () => {
   const router = useRouter();
-  const { closeCommandPalette, openTransactionModal, openImportModal, openAccountModal, openCategoryModal, theme, setTheme } = useApp();
+  const { closeCommandPalette, openTransactionModal, openImportModal, openAccountModal, openCategoryModal, openHelp, theme, setTheme } = useApp();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResults | null>(null);
   const [selected, setSelected] = useState(0);
@@ -127,13 +128,14 @@ const Palette = () => {
       { id: 'export-json', group: 'Tools', label: 'Export a full backup (JSON)', icon: Download, run: act(() => { window.open('/api/export?format=json', '_blank'); }) },
       { id: 'theme', group: 'Tools', label: dark ? 'Use light theme' : 'Use dark theme', icon: dark ? Sun : Moon, run: act(() => setTheme(dark ? 'light' : 'dark')) },
       { id: 'profiles', group: 'Tools', label: 'Switch, add or manage profiles', icon: User, run: act(openAccountModal) },
+      { id: 'help', group: 'Tools', label: 'Help: report a problem or suggest a feature', icon: CircleHelp, run: act(openHelp) },
     ];
     const text = query.trim().toLowerCase();
     return [
       ...(text ? resultEntries(results, go) : []),
       ...commands.filter(command => command.label.toLowerCase().includes(text)),
     ];
-  }, [results, query, theme, router, closeCommandPalette, openTransactionModal, openImportModal, openAccountModal, openCategoryModal, setTheme]);
+  }, [results, query, theme, router, closeCommandPalette, openTransactionModal, openImportModal, openAccountModal, openCategoryModal, openHelp, setTheme]);
 
   const current = Math.min(selected, entries.length - 1);
 

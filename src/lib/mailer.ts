@@ -31,15 +31,90 @@ function getTransporter() {
   });
 }
 
+interface MailResult {
+  success: boolean;
+  error?: string;
+  messageId?: string;
+}
+
+/** Sends through Resend when it is set up, otherwise (or if that fails) through Google SMTP. */
+async function deliver(mail: { to: string; subject: string; text: string; html?: string; replyTo?: string }): Promise<MailResult> {
+  // 1. Prioritize Resend HTTPS Delivery (Port 443 - Never blocked on Render/Vercel, delivered in 200ms)
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+  if (resendApiKey) {
+    try {
+      const fromAddress = process.env.EMAIL_FROM || 'Bagstack <onboarding@resend.dev>';
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [mail.to],
+          subject: mail.subject,
+          html: mail.html,
+          text: mail.text,
+          reply_to: mail.replyTo,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || data.error?.message || 'Failed to deliver email via Resend');
+      }
+
+      console.log(`[RESEND HTTPS] Email delivered to ${mail.to}. Message ID: ${data.id}`);
+      return { success: true, messageId: data.id };
+    } catch (err: any) {
+      console.warn(`[RESEND WARNING] Could not send via Resend (${err.message}). Falling back to Google SMTP...`);
+      // Do not return error here; fall through to Google SMTP to ensure email reaches recipient!
+    }
+  }
+
+  // 2. Fallback to Google SMTP with strict 5-second timeout
+  const transporter = getTransporter();
+  if (!transporter) {
+    console.warn('[MAIL] No email credentials configured.');
+    return {
+      success: false,
+      error: 'Email credentials not configured. Please supply RESEND_API_KEY or SMTP_PASS.',
+    };
+  }
+
+  try {
+    const info = await transporter.sendMail({
+      from: `"${FROM_NAME}" <${FROM_EMAIL}>`,
+      to: mail.to,
+      replyTo: mail.replyTo,
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
+    });
+    console.log(`[SMTP] Email sent to ${mail.to}. Message ID: ${info.messageId}`);
+    return { success: true, messageId: info.messageId };
+  } catch (error: any) {
+    const errorMsg = error?.message || String(error);
+    console.error(`[SMTP ERROR] Failed to send email to ${mail.to}:`, errorMsg);
+    return {
+      success: false,
+      error: errorMsg.includes('BadCredentials') || errorMsg.includes('535')
+        ? 'Google SMTP rejected the App Password (535 Bad Credentials).'
+        : errorMsg.includes('ETIMEDOUT') || errorMsg.includes('timeout')
+        ? 'SMTP connection timed out. Free cloud hosts block outbound SMTP ports; please configure RESEND_API_KEY.'
+        : errorMsg,
+    };
+  }
+}
+
 /**
  * Sends a branded 6-digit OTP verification email to the user.
  */
 export async function sendVerificationEmail(
   toEmail: string,
   otpCode: string
-): Promise<{ success: boolean; error?: string; messageId?: string }> {
-  const transporter = getTransporter();
-
+): Promise<MailResult> {
   const formattedCode = `${otpCode.slice(0, 3)} ${otpCode.slice(3)}`;
 
   const htmlContent = `
@@ -118,69 +193,40 @@ export async function sendVerificationEmail(
 </html>
   `;
 
-  // 1. Prioritize Resend HTTPS Delivery (Port 443 - Never blocked on Render/Vercel, delivered in 200ms)
-  const resendApiKey = process.env.RESEND_API_KEY?.trim();
-  if (resendApiKey) {
-    try {
-      const fromAddress = process.env.EMAIL_FROM || 'Bagstack <onboarding@resend.dev>';
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${resendApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: fromAddress,
-          to: [toEmail],
-          subject: `${otpCode} is your Bagstack login code`,
-          html: htmlContent,
-          text: `Your Bagstack one-time verification code is: ${otpCode}. It expires in 10 minutes.`,
-        }),
-      });
+  const result = await deliver({
+    to: toEmail,
+    subject: `${otpCode} is your Bagstack login code`,
+    text: `Your Bagstack one-time verification code is: ${otpCode}. It expires in 10 minutes.`,
+    html: htmlContent,
+  });
+  if (!result.success) console.warn(`[DEV FALLBACK] Your OTP for ${toEmail} is: ${otpCode}`);
+  return result;
+}
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.message || data.error?.message || 'Failed to deliver email via Resend');
-      }
-
-      console.log(`[RESEND HTTPS] Verification email delivered to ${toEmail}. Message ID: ${data.id}`);
-      return { success: true, messageId: data.id };
-    } catch (err: any) {
-      console.warn(`[RESEND WARNING] Could not send via Resend (${err.message}). Falling back to Google SMTP...`);
-      // Do not return error here; fall through to Google SMTP to ensure email reaches recipient!
-    }
-  }
-
-  // 2. Fallback to Google SMTP with strict 5-second timeout
-  if (!transporter) {
-    console.warn(`[DEV AUTH] No email credentials configured. Dev OTP for ${toEmail} is: ${otpCode}`);
-    return {
-      success: false,
-      error: 'Email credentials not configured. Please supply RESEND_API_KEY or SMTP_PASS.',
-    };
-  }
-
-  try {
-    const info = await transporter.sendMail({
-      from: `"${FROM_NAME}" <${FROM_EMAIL}>`,
-      to: toEmail,
-      subject: `${otpCode} is your Bagstack login code`,
-      text: `Your Bagstack one-time verification code is: ${otpCode}. It expires in 10 minutes.`,
-      html: htmlContent,
-    });
-    console.log(`[SMTP] Verification email sent to ${toEmail}. Message ID: ${info.messageId}`);
-    return { success: true, messageId: info.messageId };
-  } catch (error: any) {
-    const errorMsg = error?.message || String(error);
-    console.error(`[SMTP ERROR] Failed to send email to ${toEmail}:`, errorMsg);
-    console.warn(`[DEV FALLBACK] Your OTP for ${toEmail} is: ${otpCode}`);
-    return {
-      success: false,
-      error: errorMsg.includes('BadCredentials') || errorMsg.includes('535')
-        ? 'Google SMTP rejected the App Password (535 Bad Credentials).'
-        : errorMsg.includes('ETIMEDOUT') || errorMsg.includes('timeout')
-        ? 'SMTP connection timed out. Free cloud hosts block outbound SMTP ports; please configure RESEND_API_KEY.'
-        : errorMsg,
-    };
-  }
+/**
+ * Sends a message from the help form to us. Plain text only, so nothing a visitor types is rendered.
+ */
+export async function sendSupportEmail(data: {
+  kind: string;
+  message: string;
+  replyTo: string;
+  /** The address comes from a signed-in session, not from the form. */
+  verified: boolean;
+  page?: string;
+  browser?: string;
+}): Promise<MailResult> {
+  const line = data.message.replace(/\s+/g, ' ').trim();
+  return deliver({
+    to: process.env.SUPPORT_EMAIL?.trim() || SMTP_USER,
+    replyTo: data.replyTo,
+    subject: `[Bagstack] ${data.kind}: ${line.length > 60 ? `${line.slice(0, 60)}…` : line}`,
+    text: [
+      data.message,
+      '',
+      '---',
+      `From: ${data.replyTo} (${data.verified ? 'signed in' : 'typed by a visitor, not verified'})`,
+      `Page: ${data.page || 'unknown'}`,
+      `Browser: ${data.browser || 'unknown'}`,
+    ].join('\n'),
+  });
 }

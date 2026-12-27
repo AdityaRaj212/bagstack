@@ -7,6 +7,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   ChevronsUpDown,
+  CircleHelp,
   HandCoins,
   Landmark,
   LayoutDashboard,
@@ -82,7 +83,7 @@ export const SignOutDialog: React.FC<{ isOpen: boolean; onClose: () => void }> =
 
 export const Sidebar = () => {
   const pathname = usePathname();
-  const { currentUser, openAccountModal, isDemoMode } = useApp();
+  const { currentUser, openAccountModal, openHelp, isDemoMode } = useApp();
   const [signingOut, setSigningOut] = useState(false);
   const { box, style } = useSlider<HTMLElement>('a[aria-current="page"]', pathname);
 
@@ -103,6 +104,10 @@ export const Sidebar = () => {
           </div>
         ))}
       </nav>
+
+      <div className="sidebar-help">
+        <button type="button" className="nav-link" onClick={openHelp} aria-haspopup="dialog"><CircleHelp size={17} aria-hidden /> Help</button>
+      </div>
 
       <div className="sidebar-foot cluster" style={{ flexWrap: 'nowrap', gap: '0.25rem' }}>
         <button type="button" className="profile-button" onClick={openAccountModal} title="Switch or manage profiles" style={{ minWidth: 0 }}>
@@ -160,7 +165,7 @@ export const Topbar = () => {
 
 export const MobileNavigation = () => {
   const pathname = usePathname();
-  const { theme, setTheme, openTransactionModal, openAccountModal, openImportModal, openAuthModal, currentUser, isDemoMode } = useApp();
+  const { theme, setTheme, openTransactionModal, openAccountModal, openImportModal, openAuthModal, openHelp, currentUser, isDemoMode } = useApp();
   const [moreOpen, setMoreOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const dark = theme === 'dark';
@@ -219,6 +224,7 @@ export const MobileNavigation = () => {
               <button type="button" className="menu-item" onClick={() => setTheme(dark ? 'light' : 'dark')}>
                 {dark ? <Sun size={18} aria-hidden /> : <Moon size={18} aria-hidden />} {dark ? 'Use light theme' : 'Use dark theme'}
               </button>
+              <button type="button" className="menu-item" onClick={choose(openHelp)}><CircleHelp size={18} aria-hidden /> Help</button>
               <button type="button" className="menu-item" onClick={choose(() => setSigningOut(true))}>
                 <LogOut size={18} aria-hidden /> {isDemoMode ? 'Leave demo' : 'Sign out'}
               </button>
