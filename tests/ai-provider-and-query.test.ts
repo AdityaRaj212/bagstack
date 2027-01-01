@@ -126,7 +126,7 @@ describe('NL query tools', () => {
       seedDefaultCategories(db, id);
       const acc = finance.createAccount({ userId: id, name: 'Savings', type: 'savings', openingBalance: 0 })!;
       finance.createTransaction({ userId: id, accountId: acc.id, type: 'income', amount: 10000000, date: '2026-05-01', merchantName: 'Salary' });
-      finance.createTransaction({ userId: id, accountId: acc.id, type: 'expense', amount: id === me ? 45000 : 9900000, date: '2026-05-10', merchantName: 'Swiggy', categoryId: 'cat-food-delivery' });
+      finance.createTransaction({ userId: id, accountId: acc.id, type: 'expense', amount: id === me ? 45000 : 9800000, date: '2026-05-10', merchantName: 'Swiggy', categoryId: 'cat-food-delivery' });
       finance.createTransaction({ userId: id, accountId: acc.id, type: 'expense', amount: 120000, date: '2026-05-12', merchantName: 'BigBasket', categoryId: 'cat-food-groceries' });
     }
   });

@@ -183,7 +183,9 @@ export async function runStress(from: number, to: number, damaged: boolean): Pro
       if (JSON.stringify(read) !== before) faults.push(name);
     }
 
-    const account = finance.createAccount({ userId: USER, name: `A${seed}`, type: doc.kind.startsWith('card') ? 'credit_card' : 'savings', openingBalance: 0 })!;
+    const isCard = doc.kind.startsWith('card');
+    // Enough for any receipt: one the account can't pay is refused, which is not what is measured
+    const account = finance.createAccount({ userId: USER, name: `A${seed}`, type: isCard ? 'credit_card' : 'savings', openingBalance: isCard ? 0 : 1_000_000_000 })!;
     const reader: DocumentReader = { read: async () => ({ extraction: read, provider: 'simulated', model: 'simulated' }) };
     const source: ImportSource = doc.source === 'text' ? { format: 'text', text: doc.text } : { format: 'image', base64: '', mediaType: 'image/jpeg' };
     const service = new AiImportService(new OfflineProvider(), db, () => new Date(`${TODAY}T12:00:00`), reader);

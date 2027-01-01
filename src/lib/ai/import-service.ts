@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { FinanceService } from '../finance-service';
+import { InsufficientFundsError } from '../ledger-input';
 import type { LlmProvider } from './provider';
 import type { Extraction, ExtractedRow } from './schemas';
 import { ModelReader, PARSER, type DocumentReader, type ImportSource, type SourceKind } from './document-reader';
@@ -361,16 +362,25 @@ export class AiImportService {
         continue;
       }
 
-      const tx = this.finance.createTransaction({
-        userId,
-        accountId: batch.account_id,
-        type: row.direction === 'credit' ? 'income' : 'expense',
-        amount: row.amount,
-        date: row.date,
-        merchantName: row.merchant,
-        categoryId: row.category_id && categoryIds.has(row.category_id) ? row.category_id : undefined,
-        notes: row.narration ?? (batch.provider === PARSER ? 'Imported from a bank statement' : `Imported via AI (${batch.source_kind})`),
-      });
+      let tx;
+      try {
+        tx = this.finance.createTransaction({
+          userId,
+          accountId: batch.account_id,
+          type: row.direction === 'credit' ? 'income' : 'expense',
+          amount: row.amount,
+          date: row.date,
+          merchantName: row.merchant,
+          categoryId: row.category_id && categoryIds.has(row.category_id) ? row.category_id : undefined,
+          notes: row.narration ?? (batch.provider === PARSER ? 'Imported from a bank statement' : `Imported via AI (${batch.source_kind})`),
+          // A statement lists what already happened; a receipt is a purchase like one typed in by hand
+          skipBalanceCheck: batch.source_kind === 'statement',
+        });
+      } catch (err) {
+        if (!(err instanceof InsufficientFundsError)) throw err;
+        refused.push({ rowId, reason: err.message });
+        continue;
+      }
       this.db.prepare(`UPDATE ai_import_rows SET status = 'posted', transaction_id = ? WHERE id = ? AND user_id = ?`)
         .run(tx?.id ?? null, rowId, userId);
       posted++;

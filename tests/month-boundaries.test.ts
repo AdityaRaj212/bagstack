@@ -56,8 +56,8 @@ describe("months in India's time zone", () => {
   ])('compares spending on %s with the month before it', (today, lastMonth, thisMonth) => {
     vi.setSystemTime(new Date(`${today}T12:00:00+05:30`));
     const { service, accountId } = setup();
-    service.createTransaction({ userId: 'u1', accountId, type: 'expense', amount: 100000, date: lastMonth });
-    service.createTransaction({ userId: 'u1', accountId, type: 'expense', amount: 150000, date: thisMonth });
+    service.createTransaction({ userId: 'u1', accountId, type: 'expense', amount: 100000, date: lastMonth, skipBalanceCheck: true });
+    service.createTransaction({ userId: 'u1', accountId, type: 'expense', amount: 150000, date: thisMonth, skipBalanceCheck: true });
     expect(service.getDeterministicInsights('u1')).toContainEqual(
       expect.objectContaining({ title: 'Spending is up', description: 'You have spent ₹500 more this month than last month.' })
     );

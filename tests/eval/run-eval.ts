@@ -31,6 +31,9 @@ import type { LlmProvider, ProviderResult, StructuredRequest, ToolCall, ToolChoi
 import type { Extraction } from '../../src/lib/ai/schemas';
 import { EVAL_TODAY, OPENING, type LedgerTxn, type NlQuestion, type Sample } from './generate-fixtures';
 
+/** Enough for any receipt here: one the account can't pay is refused, which is not what is measured. */
+const PLENTY = 1_000_000_000;
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const USER = 'eval_user';
 
@@ -222,7 +225,7 @@ interface SampleResult {
 async function evalSample(sample: Sample, providerOpts: ProviderOptions, faults: boolean, usage: UsageLogEntry[]): Promise<SampleResult> {
   const db = freshDb();
   const finance = new FinanceService(db);
-  const account = finance.createAccount({ userId: USER, name: 'Eval Savings', type: 'savings', openingBalance: 0, currency: sample.accountCurrency })!;
+  const account = finance.createAccount({ userId: USER, name: 'Eval Savings', type: 'savings', openingBalance: PLENTY, currency: sample.accountCurrency })!;
   for (const s of sample.ledgerSeed) {
     finance.createTransaction({ userId: USER, accountId: account.id, type: s.direction === 'credit' ? 'income' : 'expense', amount: s.amount, date: s.date, merchantName: s.merchant, notes: 'seed' });
   }
@@ -315,8 +318,8 @@ export function buildQuestionDb(): DatabaseSync {
 
   for (const t of transactions) {
     const [from, to] = t.account === 'savings' ? [savings.id, wallet.id] : [wallet.id, savings.id];
-    if (t.type === 'transfer') finance.createTransaction({ userId: USER, accountId: from, destinationAccountId: to, type: 'transfer', amount: t.amount, date: t.date });
-    else finance.createTransaction({ userId: USER, accountId: from, type: t.type, amount: t.amount, date: t.date, merchantName: t.merchant, categoryId: t.categoryId });
+    if (t.type === 'transfer') finance.createTransaction({ userId: USER, accountId: from, destinationAccountId: to, type: 'transfer', amount: t.amount, date: t.date, skipBalanceCheck: true });
+    else finance.createTransaction({ userId: USER, accountId: from, type: t.type, amount: t.amount, date: t.date, merchantName: t.merchant, categoryId: t.categoryId, skipBalanceCheck: true });
   }
   return db;
 }

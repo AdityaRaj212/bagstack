@@ -222,4 +222,26 @@ describe('AiImportService', () => {
     expect(skipped.reconciliation.status).toBe('balanced');
     expect(skipped.rows[0].status).toBe('skipped');
   });
+
+  it('refuses a receipt the account cannot pay, but posts a statement whatever the balance', async () => {
+    const empty = finance.createAccount({ userId, name: 'Cash', type: 'cash', openingBalance: 10000 })!.id;
+    const service = (extraction: Extraction) => new AiImportService(new ScriptedProvider(extraction), db, now);
+    const receipt: Extraction = {
+      ...EXTRACTION, document_type: 'receipt', period_start: null, period_end: null, opening_balance: null, closing_balance: null, stated_total: '450.00',
+      rows: [{ date: '2026-05-02', amount: '450.00', merchant: 'SWIGGY ORDER', direction: 'debit', balance_after: null }],
+    };
+    const bought = await service(receipt).extract(userId, {
+      accountId: empty, kind: 'receipt', source: { format: 'text', text: 'SWIGGY ORDER\nDate 02/05/2026\nTotal 450.00' },
+    });
+    const rowId = bought.rows[0].id;
+    expect(bought.rows[0].status).toBe('validated');
+
+    const refused = service(receipt).confirm(userId, bought.id, [rowId]);
+    expect(refused.posted).toBe(0);
+    expect(refused.refused).toEqual([{ rowId, reason: 'Not enough money in Cash. It has ₹100, so this is ₹350 short.' }]);
+    expect([ledgerCount(), refused.batch.rows[0].status]).toEqual([0, 'validated']);
+
+    const listed = await extract(new ScriptedProvider(EXTRACTION), userId, empty);
+    expect(service(EXTRACTION).confirm(userId, listed.id, listed.rows.map(r => r.id)).posted).toBe(listed.rows.length);
+  });
 });

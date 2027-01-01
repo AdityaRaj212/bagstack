@@ -354,16 +354,18 @@ export default function AssistantPage() {
     const rowIds = validatedRows.map(r => r.id);
     let posted = 0;
     let refused = 0;
+    let reason = '';
     setPosting({ done: 0, total: rowIds.length });
     try {
       for (let from = 0; from < rowIds.length; from += ROWS_PER_POST) {
         const data = await postJson('/api/ai/import', { action: 'confirm', batchId: batch.id, rowIds: rowIds.slice(from, from + ROWS_PER_POST) });
         posted += data.posted;
         refused += data.refused.length;
+        reason ||= data.refused[0]?.reason ?? '';
         setBatch(data.batch);
         setPosting({ done: posted + refused, total: rowIds.length });
       }
-      showToast(`Posted ${posted} transaction${posted === 1 ? '' : 's'}${refused ? `, ${refused} refused` : ''}`, refused ? 'info' : 'success');
+      showToast(`Posted ${posted} transaction${posted === 1 ? '' : 's'}${refused ? `, ${refused} refused: ${reason}` : ''}`, refused ? 'info' : 'success');
     } catch (err: any) {
       showToast(posted ? `Posted ${posted} of ${rowIds.length}, then stopped: ${err.message}` : err.message, 'error');
     } finally {

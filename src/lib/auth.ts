@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDb, seedDefaultCategories } from './db';
+import { NotFoundError, ValidationError } from './ledger-input';
 
 export interface UserSession {
   id: string;
@@ -294,7 +295,10 @@ export function deleteUser(userId: string): boolean {
 export function handleApiError(error: any, fallbackMessage: string = 'Operation failed'): NextResponse {
   const isUnauthorized = error?.message?.includes('Unauthorized');
   const isForbidden = error?.message?.includes('Forbidden');
-  const status = isUnauthorized ? 401 : isForbidden ? 403 : 500;
+  const status = isUnauthorized ? 401 : isForbidden ? 403
+    : error instanceof ValidationError ? 400
+    : error instanceof NotFoundError ? 404
+    : 500;
   return NextResponse.json({ error: error?.message || fallbackMessage }, { status });
 }
 

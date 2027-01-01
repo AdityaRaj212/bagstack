@@ -26,7 +26,7 @@ describe('Deleting a tag', () => {
     }));
 
   const taggedExpense = (userId: string) => {
-    const account = service.createAccount({ userId, name: 'Bank', type: 'savings', openingBalance: 0 }) as any;
+    const account = service.createAccount({ userId, name: 'Bank', type: 'savings', openingBalance: 5000 }) as any;
     service.createTransaction({ userId,
       accountId: account.id, type: 'expense', amount: 5000, date: '2026-12-01', tags: ['trip'],
     } as any);

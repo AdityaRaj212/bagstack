@@ -120,7 +120,8 @@ export function populateDemoData(svc: FinanceService, db: Db, userId: string) {
   const tx = (o: Omit<Parameters<FinanceService['createTransaction']>[0], 'userId'>) => {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        return svc.createTransaction({ userId, ...o });
+        // Posted out of date order, and one account is overdrawn on purpose
+        return svc.createTransaction({ userId, ...o, skipBalanceCheck: true });
       } catch (e: any) {
         if (!/UNIQUE/i.test(e?.message || '') || attempt === 2) throw e;
       }

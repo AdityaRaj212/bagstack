@@ -1,7 +1,15 @@
 import { DatabaseSync } from 'node:sqlite';
 import { getDb, syncTurso } from './db';
 import { toMonthKey } from './date';
-import { toMinorUnits, addMoney, subtractMoney, sumMoney } from './money';
+import { toMinorUnits, addMoney, subtractMoney, sumMoney, formatMoney } from './money';
+import {
+  ANY_SIGN, InsufficientFundsError, NotFoundError, ValidationError, assertISODate, assertMinorUnits, assertNumber, assertOneOf,
+} from './ledger-input';
+
+const TRANSACTION_TYPES = ['expense', 'income', 'transfer'];
+const TRANSACTION_STATUSES = ['pending', 'cleared', 'reconciled'];
+/** Accounts whose balance is money owed, so spending raises it and repaying lowers it. */
+const OWED_ACCOUNT_TYPES = ['credit_card', 'loan', 'liability'];
 
 export interface CreateAccountDTO {
   userId: string;
@@ -36,6 +44,11 @@ export interface CreateTransactionDTO {
   splits?: Array<{ categoryId: string; amount: number; notes?: string }>;
   tags?: string[];
   loanId?: string;
+  /**
+   * For bank statements and CSV files: they list what already happened, in any order, and the account's
+   * opening balance may not match them. Never set from a request body.
+   */
+  skipBalanceCheck?: boolean;
 }
 
 export class FinanceService {
@@ -43,6 +56,52 @@ export class FinanceService {
 
   constructor(db?: DatabaseSync) {
     this.db = db || getDb();
+  }
+
+  // --- OWNERSHIP ---
+
+  private requireAccount(id: string, userId: string, label = 'Account') {
+    const account = this.getAccountById(id, userId);
+    if (!account) throw new NotFoundError(`${label} not found`);
+    return account;
+  }
+
+  /** The user's own category or a shared default one. Having no category is fine. */
+  private requireCategory(id: string | null | undefined, userId: string) {
+    if (!id) return;
+    const found = this.db.prepare(`SELECT 1 FROM categories WHERE id = ? AND (user_id = ? OR id LIKE 'cat-%')`).get(id, userId);
+    if (!found) throw new NotFoundError('Category not found');
+  }
+
+  private checkSplits(splits: Array<{ categoryId: string; amount: number }>, amount: number, userId: string) {
+    for (const split of splits) {
+      assertMinorUnits(split.amount, 'Split amount');
+      this.requireCategory(split.categoryId, userId);
+    }
+    const splitSum = sumMoney(splits.map(s => s.amount));
+    if (splits.length > 0 && splitSum !== amount) {
+      throw new ValidationError(`Split amounts total (${splitSum}) does not match transaction amount (${amount})`);
+    }
+  }
+
+  /**
+   * Refuses a write that would take an account below zero. Accounts that hold a debt are left out: owing more
+   * is what they are for. One that is already below zero can still be corrected, as long as it doesn't drop further.
+   */
+  private requireFunds(userId: string, changes: Array<{ accountId: string; change: number }>) {
+    const totals = new Map<string, number>();
+    for (const { accountId, change } of changes) totals.set(accountId, (totals.get(accountId) ?? 0) + change);
+
+    for (const [accountId, change] of totals) {
+      if (change >= 0) continue;
+      const account = this.requireAccount(accountId, userId);
+      const after = account.current_balance + change;
+      if (after >= 0 || OWED_ACCOUNT_TYPES.includes(account.type)) continue;
+      const money = (amount: number) => formatMoney(amount, account.currency);
+      throw new InsufficientFundsError(
+        `Not enough money in ${account.name}. It has ${money(account.current_balance)}, so this is ${money(-after)} short.`
+      );
+    }
   }
 
   // --- ACCOUNTS ---
@@ -158,7 +217,9 @@ export class FinanceService {
   createAccount(data: CreateAccountDTO) {
     const id = `acc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const currency = data.currency || 'INR';
-    const openingBalance = Math.round(data.openingBalance || 0);
+    const openingBalance = data.openingBalance ?? 0;
+    assertMinorUnits(openingBalance, 'Opening balance', ANY_SIGN);
+    assertMinorUnits(data.creditLimit ?? 0, 'Credit limit', 0);
     // For normal accounts, current balance starts at openingBalance.
     // For credit cards, opening balance is typically current outstanding balance (debt).
     const currentBalance = openingBalance;
@@ -241,8 +302,9 @@ export class FinanceService {
   }
 
   updateAccount(id: string, userId: string, data: Partial<CreateAccountDTO>) {
-    const current = this.getAccountById(id, userId);
-    if (!current) throw new Error('Account not found');
+    this.requireAccount(id, userId);
+    if (data.openingBalance !== undefined) assertMinorUnits(data.openingBalance, 'Opening balance', ANY_SIGN);
+    if (data.creditLimit !== undefined) assertMinorUnits(data.creditLimit, 'Credit limit', 0);
 
     const stmt = this.db.prepare(`
       UPDATE accounts SET
@@ -287,7 +349,7 @@ export class FinanceService {
     if (!acc) return;
 
     let balance = acc.opening_balance;
-    const isCreditCard = acc.type === 'credit_card';
+    const isOwed = OWED_ACCOUNT_TYPES.includes(acc.type);
 
     // Sum all non-deleted transactions for this account
     const txs = this.db.prepare(`
@@ -298,31 +360,31 @@ export class FinanceService {
 
     for (const tx of txs) {
       if (tx.type === 'income') {
-        if (isCreditCard) {
-          balance -= tx.amount; // income/refund reduces credit card balance
+        if (isOwed) {
+          balance -= tx.amount; // a refund reduces what is owed
         } else {
           balance += tx.amount;
         }
       } else if (tx.type === 'expense') {
-        if (isCreditCard) {
-          balance += tx.amount; // expense on credit card increases debt
+        if (isOwed) {
+          balance += tx.amount; // spending increases what is owed
         } else {
           balance -= tx.amount;
         }
       } else if (tx.type === 'transfer') {
         // A transfer out (has destination_account_id) decreases balance
-        // A transfer in (has transfer_peer_account_id) increases balance (or reduces credit card debt!)
+        // A transfer in (has transfer_peer_account_id) increases balance (or reduces what is owed)
         if (tx.destination_account_id) {
           // Outgoing transfer
-          if (isCreditCard) {
-            balance += tx.amount; // cash advance from credit card increases debt
+          if (isOwed) {
+            balance += tx.amount; // money drawn from a card or loan increases what is owed
           } else {
             balance -= tx.amount; // bank sending money decreases balance
           }
         } else {
           // Incoming transfer
-          if (isCreditCard) {
-            balance -= tx.amount; // paying credit card decreases debt!
+          if (isOwed) {
+            balance -= tx.amount; // a repayment decreases what is owed
           } else {
             balance += tx.amount;
           }
@@ -707,35 +769,29 @@ export class FinanceService {
       splits = [],
       tags = [],
       loanId,
+      skipBalanceCheck = false,
     } = dto;
 
-    if (amount <= 0) {
-      throw new Error('Transaction amount must be greater than zero');
-    }
-
-    // Splits validation: if splits are provided, sum must equal total
-    if (splits.length > 0) {
-      const splitSum = sumMoney(splits.map(s => s.amount));
-      if (splitSum !== amount) {
-        throw new Error(`Split amounts total (${splitSum}) does not match transaction amount (${amount})`);
-      }
-    }
-
-    const account = this.getAccountById(accountId, userId);
-    if (!account) throw new Error('Source account not found');
+    assertOneOf(type, TRANSACTION_TYPES, 'Transaction type');
+    assertOneOf(status, TRANSACTION_STATUSES, 'Transaction status');
+    assertMinorUnits(amount, 'Transaction amount');
+    assertISODate(date, 'Transaction date');
+    this.checkSplits(splits, amount, userId);
+    this.requireCategory(categoryId, userId);
+    const account = this.requireAccount(accountId, userId, 'Source account');
+    if (type !== 'income' && !skipBalanceCheck) this.requireFunds(userId, [{ accountId, change: -amount }]);
 
     const merchantId = merchantName ? this.findOrCreateMerchant(userId, merchantName, categoryId) : null;
 
     if (type === 'transfer') {
       if (!destinationAccountId) {
-        throw new Error('Destination account is required for transfers');
+        throw new ValidationError('Destination account is required for transfers');
       }
       if (destinationAccountId === accountId) {
-        throw new Error('Source and destination accounts must be different');
+        throw new ValidationError('Source and destination accounts must be different');
       }
 
-      const destAccount = this.getAccountById(destinationAccountId, userId);
-      if (!destAccount) throw new Error('Destination account not found');
+      const destAccount = this.requireAccount(destinationAccountId, userId, 'Destination account');
 
       const transferGroupId = `trf_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
       const outTxId = `tx_${Date.now()}_out_${Math.random().toString(36).substring(2, 5)}`;
@@ -841,7 +897,7 @@ export class FinanceService {
         VALUES (?, ?, ?, ?, ?)
       `);
       for (const split of splits) {
-        const splitId = `sp_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`;
+        const splitId = `sp_${crypto.randomUUID()}`;
         splitStmt.run(splitId, txId, split.categoryId ?? null, split.amount, split.notes || null);
       }
     }
@@ -917,7 +973,14 @@ export class FinanceService {
     splits?: Array<{ categoryId: string; amount: number; notes?: string }>;
   }) {
     const existing = this.getTransactionById(id, userId);
-    if (!existing) throw new Error('Transaction not found');
+    if (!existing) throw new NotFoundError('Transaction not found');
+
+    if (data.type !== undefined) assertOneOf(data.type, TRANSACTION_TYPES, 'Transaction type');
+    if (data.status !== undefined) assertOneOf(data.status, TRANSACTION_STATUSES, 'Transaction status');
+    if (data.amount !== undefined) assertMinorUnits(data.amount, 'Transaction amount');
+    if (data.date !== undefined) assertISODate(data.date, 'Transaction date');
+    // Only a change is checked, so an old row that already holds someone else's category can still be edited
+    if (data.categoryId !== existing.category_id) this.requireCategory(data.categoryId, userId);
 
     const newType = data.type || existing.type;
     const newAmount = data.amount !== undefined ? data.amount : existing.amount;
@@ -926,22 +989,31 @@ export class FinanceService {
     const newStatus = data.status || existing.status || 'cleared';
     const newCategoryId = data.categoryId !== undefined ? data.categoryId : existing.category_id;
     const newMerchantName = data.merchantName !== undefined ? data.merchantName : existing.merchant_name;
-    const newAccountId = data.accountId || existing.account_id;
 
     if (existing.transfer_group_id || newType === 'transfer') {
       const transferGroupId = existing.transfer_group_id;
       if (!transferGroupId) {
-        throw new Error('Converting regular transaction to transfer is not supported directly');
+        throw new ValidationError('Converting regular transaction to transfer is not supported directly');
       }
 
-      const newDestAccountId = data.destinationAccountId || existing.destination_account_id || existing.transfer_peer_account_id;
-      if (!newDestAccountId) throw new Error('Destination account is required for transfers');
-      if (newAccountId === newDestAccountId) throw new Error('Source and destination accounts must be different');
-
       // Fetch both transfer legs
-      const legs = this.db.prepare('SELECT * FROM transactions WHERE transfer_group_id = ?').all(transferGroupId) as any[];
+      const legs = this.db.prepare('SELECT * FROM transactions WHERE transfer_group_id = ? AND user_id = ?').all(transferGroupId, userId) as any[];
       const outLeg = legs.find(l => Boolean(l.destination_account_id)) || legs[0];
       const inLeg = legs.find(l => Boolean(l.transfer_peer_account_id)) || legs[1];
+
+      // accountId is where the money comes from and destinationAccountId where it goes, whichever half is edited
+      const newAccountId = data.accountId || outLeg.account_id;
+      const newDestAccountId = data.destinationAccountId || inLeg?.account_id || outLeg.destination_account_id;
+      if (!newDestAccountId) throw new ValidationError('Destination account is required for transfers');
+      if (newAccountId === newDestAccountId) throw new ValidationError('Source and destination accounts must be different');
+      this.requireAccount(newAccountId, userId, 'Source account');
+      this.requireAccount(newDestAccountId, userId, 'Destination account');
+      this.requireFunds(userId, [
+        { accountId: outLeg.account_id, change: outLeg.amount },
+        ...(inLeg ? [{ accountId: inLeg.account_id, change: -inLeg.amount }] : []),
+        { accountId: newAccountId, change: -newAmount },
+        ...(inLeg ? [{ accountId: newDestAccountId, change: newAmount }] : []),
+      ]);
 
       const oldAccountsToRecalc = new Set<string>();
       if (outLeg) oldAccountsToRecalc.add(outLeg.account_id);
@@ -996,6 +1068,18 @@ export class FinanceService {
 
     // Expense or Income update
     const oldAccountId = existing.account_id;
+    const newAccountId = data.accountId || oldAccountId;
+    this.requireAccount(newAccountId, userId);
+    if (data.splits !== undefined) {
+      this.checkSplits(data.splits, newAmount, userId);
+    } else if (newAmount !== existing.amount && existing.splits.length > 0) {
+      throw new ValidationError('This transaction is split. Change the splits too, so that they add up to the new amount.');
+    }
+    const signed = (kind: string, amount: number) => (kind === 'income' ? amount : -amount);
+    this.requireFunds(userId, [
+      { accountId: oldAccountId, change: -signed(existing.type, existing.amount) },
+      { accountId: newAccountId, change: signed(newType, newAmount) },
+    ]);
     const merchantId = newMerchantName ? this.findOrCreateMerchant(userId, newMerchantName, newCategoryId) : null;
 
     this.db.prepare(`
@@ -1026,7 +1110,7 @@ export class FinanceService {
           VALUES (?, ?, ?, ?, ?)
         `);
         for (const split of data.splits) {
-          const splitId = `sp_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`;
+          const splitId = `sp_${crypto.randomUUID()}`;
           splitStmt.run(splitId, id, split.categoryId, split.amount, split.notes || null);
         }
       }
@@ -1490,6 +1574,8 @@ export class FinanceService {
   }
 
   createBudget(data: { userId: string; categoryId: string; amount: number; periodType?: string; rollover?: boolean }) {
+    assertMinorUnits(data.amount, 'Budget amount');
+    this.requireCategory(data.categoryId, data.userId);
     const id = `bud_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     this.db.prepare(`
       INSERT INTO budgets (id, user_id, category_id, amount, period_type, rollover)
@@ -1537,6 +1623,9 @@ export class FinanceService {
   }
 
   createGoal(data: { userId: string; name: string; targetAmount: number; currentAmount?: number; targetDate: string; notes?: string }) {
+    assertMinorUnits(data.targetAmount, 'Target amount');
+    assertMinorUnits(data.currentAmount ?? 0, 'Saved amount', 0);
+    assertISODate(data.targetDate, 'Target date');
     const id = `gol_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     this.db.prepare(`
       INSERT INTO goals (id, user_id, name, target_amount, current_amount, target_date, notes)
@@ -1555,11 +1644,11 @@ export class FinanceService {
 
   contributeToGoal(id: string, userId: string, addAmount: number, sourceAccountId?: string) {
     const goal = this.db.prepare('SELECT * FROM goals WHERE id = ? AND user_id = ?').get(id, userId) as any;
-    if (!goal) throw new Error('Goal not found');
+    if (!goal) throw new NotFoundError('Goal not found');
+    assertMinorUnits(addAmount, 'Contribution');
 
     if (sourceAccountId) {
-      const acc = this.getAccountById(sourceAccountId, userId);
-      if (!acc) throw new Error('Source account not found');
+      this.requireAccount(sourceAccountId, userId, 'Source account');
 
       // Find or create 'Savings' category for user
       let savingsCat = this.db.prepare(`
@@ -1569,7 +1658,7 @@ export class FinanceService {
       `).get(userId) as any;
 
       if (!savingsCat) {
-        const catId = `cat_savings_${userId.substring(0, 8)}`;
+        const catId = `cat_savings_${userId}`;
         this.db.prepare(`
           INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
           VALUES (?, ?, 'Savings & Goals', 'expense', 'piggy-bank', '#06B6D4', 8)
@@ -1608,7 +1697,10 @@ export class FinanceService {
 
   updateGoal(id: string, userId: string, data: { name?: string; targetAmount?: number; currentAmount?: number; targetDate?: string; notes?: string; status?: string }) {
     const goal = this.db.prepare('SELECT * FROM goals WHERE id = ? AND user_id = ?').get(id, userId) as any;
-    if (!goal) throw new Error('Goal not found');
+    if (!goal) throw new NotFoundError('Goal not found');
+    if (data.targetAmount !== undefined) assertMinorUnits(data.targetAmount, 'Target amount');
+    if (data.currentAmount !== undefined) assertMinorUnits(data.currentAmount, 'Saved amount', 0);
+    if (data.targetDate !== undefined) assertISODate(data.targetDate, 'Target date');
 
     const name = data.name !== undefined ? data.name : goal.name;
     const targetAmount = data.targetAmount !== undefined ? data.targetAmount : goal.target_amount;
@@ -1680,6 +1772,8 @@ export class FinanceService {
           accountId: sub.account_id,
         });
       } catch (err) {
+        // Without the money it stays due, as a failed auto-debit does, and is tried again next time
+        if (err instanceof InsufficientFundsError) continue;
         console.error('Failed to auto-deduct subscription:', sub.id, err);
       }
     }
@@ -1732,6 +1826,13 @@ export class FinanceService {
     alreadyPaid?: boolean;
     lastPaidDate?: string;
   }) {
+    assertMinorUnits(data.amount, 'Subscription amount');
+    assertISODate(data.nextBillingDate, 'Next billing date');
+    if (data.lastPaidDate) assertISODate(data.lastPaidDate, 'Last paid date');
+    this.requireAccount(data.accountId, data.userId);
+    this.requireCategory(data.categoryId, data.userId);
+    // Checked before the subscription is saved, because its payment is posted after it
+    if (data.alreadyPaid) this.requireFunds(data.userId, [{ accountId: data.accountId, change: -data.amount }]);
     const id = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const autoDeduct = data.autoDeduct !== false ? 1 : 0;
     const frequency = data.billingFrequency || 'monthly';
@@ -1772,7 +1873,7 @@ export class FinanceService {
       if (!catId) {
         const subCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND (name LIKE '%subscription%' OR name LIKE '%bills%') LIMIT 1").get(data.userId) as { id: string } | undefined;
         if (!subCat) {
-          const newCatId = `cat_sub_${data.userId.substring(0, 8)}`;
+          const newCatId = `cat_sub_${data.userId}`;
           this.db.prepare(`
             INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
             VALUES (?, ?, 'Subscriptions & Bills', 'expense', 'repeat', '#6366F1', 9)
@@ -1805,7 +1906,7 @@ export class FinanceService {
     accountId?: string;
   }) {
     const sub = this.db.prepare('SELECT * FROM subscriptions WHERE id = ? AND user_id = ?').get(data.subscriptionId, data.userId) as any;
-    if (!sub) throw new Error('Subscription not found');
+    if (!sub) throw new NotFoundError('Subscription not found');
 
     const paidDate = data.paidDate || new Date().toISOString().substring(0, 10);
     const accountId = data.accountId || sub.account_id;
@@ -1814,7 +1915,7 @@ export class FinanceService {
     if (!catId) {
       const subCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND (name LIKE '%subscription%' OR name LIKE '%bills%') LIMIT 1").get(data.userId) as { id: string } | undefined;
       if (!subCat) {
-        const newCatId = `cat_sub_${data.userId.substring(0, 8)}`;
+        const newCatId = `cat_sub_${data.userId}`;
         this.db.prepare(`
           INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
           VALUES (?, ?, 'Subscriptions & Bills', 'expense', 'repeat', '#6366F1', 9)
@@ -1825,7 +1926,7 @@ export class FinanceService {
       }
     }
 
-    const txId = this.createTransaction({
+    const tx = this.createTransaction({
       userId: data.userId,
       accountId,
       type: 'expense',
@@ -1846,7 +1947,7 @@ export class FinanceService {
       WHERE id = ? AND user_id = ?
     `).run(paidDate, nextDate, sub.id, data.userId);
 
-    return { success: true, transactionId: txId, nextBillingDate: nextDate };
+    return { success: true, transactionId: tx.id, nextBillingDate: nextDate };
   }
 
   snoozeSubscription(data: {
@@ -1854,6 +1955,7 @@ export class FinanceService {
     subscriptionId: string;
     newNextBillingDate: string;
   }) {
+    assertISODate(data.newNextBillingDate, 'Next billing date');
     this.db.prepare(`
       UPDATE subscriptions
       SET next_billing_date = ?,
@@ -1893,6 +1995,12 @@ export class FinanceService {
     categoryId?: string;
     notes?: string;
   }) {
+    assertOneOf(data.type, ['expense', 'income'], 'Type');
+    assertMinorUnits(data.amount, 'Recurring amount');
+    assertISODate(data.nextDate, 'Next date');
+    if (data.endDate) assertISODate(data.endDate, 'End date');
+    this.requireAccount(data.accountId, data.userId);
+    this.requireCategory(data.categoryId, data.userId);
     const id = `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     this.db.prepare(`
       INSERT INTO recurring_transactions (
@@ -1969,6 +2077,10 @@ export class FinanceService {
     currentPrice: number; // minor units
     notes?: string;
   }) {
+    assertNumber(data.quantity, 'Quantity');
+    assertMinorUnits(data.costBasis, 'Amount invested', 0);
+    assertMinorUnits(data.currentPrice, 'Current price');
+    this.requireAccount(data.accountId, data.userId);
     const id = `inv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const currentValue = Math.round(data.quantity * data.currentPrice);
 
@@ -2078,6 +2190,12 @@ export class FinanceService {
     type?: 'loan' | 'emi';
     notes?: string;
   }) {
+    assertMinorUnits(data.principal, 'Loan amount');
+    assertMinorUnits(data.outstandingPrincipal, 'Outstanding amount', 0);
+    assertNumber(data.interestRate, 'Interest rate');
+    assertNumber(data.tenureMonths, 'Number of months', 1);
+    assertISODate(data.startDate, 'Start date');
+    this.requireAccount(data.accountId, data.userId);
     const id = `loan_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const amort = this.calculateLoanAmortization(data.principal, data.interestRate, data.tenureMonths, data.startDate);
 
@@ -2179,10 +2297,11 @@ export class FinanceService {
     date?: string;
   }) {
     const loan = this.db.prepare('SELECT * FROM loans WHERE id = ? AND user_id = ?').get(params.loanId, params.userId) as any;
-    if (!loan) throw new Error('Loan or EMI not found');
-    if (loan.outstanding_principal <= 0) throw new Error('This loan or EMI is already fully repaid');
+    if (!loan) throw new NotFoundError('Loan or EMI not found');
+    if (loan.outstanding_principal <= 0) throw new ValidationError('This loan or EMI is already fully repaid');
 
-    const paymentAmount = params.amount || loan.emi_amount;
+    const paymentAmount = params.amount ?? loan.emi_amount;
+    assertMinorUnits(paymentAmount, 'Payment amount');
     const monthlyRate = (loan.interest_rate / 100) / 12;
     const interestComponent = monthlyRate > 0 ? Math.round(loan.outstanding_principal * monthlyRate) : 0;
     let principalComponent = Math.max(0, paymentAmount - interestComponent);
@@ -2227,7 +2346,7 @@ export class FinanceService {
         emiCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND type = 'expense' LIMIT 1").get(params.userId) as any;
       }
 
-      txId = this.createTransaction({
+      const payment = this.createTransaction({
         userId: params.userId,
         accountId: params.accountId,
         type: 'expense',
@@ -2239,28 +2358,27 @@ export class FinanceService {
         tags: ['loan-repayment', 'emi'],
         loanId: params.loanId,
       });
+      txId = payment.id;
     }
 
     // Record into loan_payments table
     const paymentRecordId = `lp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    try {
-      this.db.prepare(`
-        INSERT INTO loan_payments (
-          id, loan_id, user_id, transaction_id, transfer_group_id,
-          amount, principal_paid, interest_paid, payment_date
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        paymentRecordId,
-        params.loanId,
-        params.userId,
-        txId,
-        transferGroupId,
-        paymentAmount,
-        principalComponent,
-        interestComponent,
-        paymentDate
-      );
-    } catch {}
+    this.db.prepare(`
+      INSERT INTO loan_payments (
+        id, loan_id, user_id, transaction_id, transfer_group_id,
+        amount, principal_paid, interest_paid, payment_date
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      paymentRecordId,
+      params.loanId,
+      params.userId,
+      txId,
+      transferGroupId,
+      paymentAmount,
+      principalComponent,
+      interestComponent,
+      paymentDate
+    );
 
     // Recalculate loan balance
     const newOutstanding = this.recalculateLoanBalance(params.loanId, params.userId) ?? Math.max(0, loan.outstanding_principal - principalComponent);
@@ -2293,6 +2411,9 @@ export class FinanceService {
     statementBalance: number;
     reconciledTransactionIds?: string[];
   }) {
+    assertISODate(data.statementDate, 'Statement date');
+    assertMinorUnits(data.statementBalance, 'Statement balance', ANY_SIGN);
+    const account = this.requireAccount(data.accountId, data.userId);
     const id = `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     
     // Mark specific transactions as reconciled
@@ -2303,8 +2424,7 @@ export class FinanceService {
       }
     }
 
-    const account = this.getAccountById(data.accountId, data.userId);
-    const recordedBalance = account ? account.current_balance : 0;
+    const recordedBalance = account.current_balance;
     const difference = recordedBalance - data.statementBalance;
     const status = difference === 0 ? 'balanced' : 'discrepancy';
 
