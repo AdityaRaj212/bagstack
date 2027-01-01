@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '@/context/AppContext';
 import { formatMoney, toMinorUnits } from '@/lib/money';
+import { transferAccounts } from '@/lib/transfer-accounts';
 import { Check, ChevronDown, Loader2, Plus, Trash2, X } from 'lucide-react';
 import { PayeeTagManagerModal } from './PayeeTagManagerModal';
 import { ModernDatePicker } from './ModernDatePicker';
@@ -235,8 +236,9 @@ export const TransactionModal = () => {
       if (editingTransaction) {
         setType(editingTransaction.type || 'expense');
         setAmountStr(formatIndianNumberString((editingTransaction.amount / 100).toString()));
-        setAccountId(editingTransaction.account_id || '');
-        setDestinationAccountId(editingTransaction.destination_account_id || editingTransaction.transfer_peer_account_id || '');
+        const { from, to } = transferAccounts(editingTransaction);
+        setAccountId(from);
+        setDestinationAccountId(to);
         setMerchantName(editingTransaction.merchant_name || '');
         setCategoryId(editingTransaction.category_id || '');
         setCategorySearch('');

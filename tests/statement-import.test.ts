@@ -309,7 +309,7 @@ Opening Balance,,,,,,10000
     });
 
     it("reads the app's own export, and lets all rows without a balance be approved at once", async () => {
-      finance.createTransaction({ userId, accountId, type: 'expense', amount: 8000, date: '2026-04-03', merchantName: 'Tea Stall' });
+      finance.createTransaction({ userId, accountId, type: 'expense', amount: 8000, date: '2026-04-03', merchantName: 'Tea Stall', skipBalanceCheck: true });
       const { body } = await uploadText(`Date,Type,Amount,Currency,Account,Category,Merchant,Tags,Notes
 "2026-04-05","expense",450.00,"INR","Savings","Food Delivery","Sample Foods","","lunch, office"
 "2026-04-04","income",52000.00,"INR","Savings","Salary","Acme ""India"" Ltd","#work",""

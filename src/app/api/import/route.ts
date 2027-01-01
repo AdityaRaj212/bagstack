@@ -67,6 +67,7 @@ export async function POST(req: Request) {
           merchantName: item.description,
           categoryId: suggestedCat || undefined,
           notes: 'Imported via CSV',
+          skipBalanceCheck: true,
         });
 
         importedCount++;

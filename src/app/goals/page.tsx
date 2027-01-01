@@ -144,7 +144,10 @@ export default function GoalsPage() {
           sourceAccountId: sourceAccountId || undefined,
         }),
       });
-      if (!res.ok) throw new Error('Failed to record contribution');
+      if (!res.ok) {
+        const err = await res.json();
+        throw new Error(err.error || 'Failed to record contribution');
+      }
 
       showToast(
         sourceAccountId

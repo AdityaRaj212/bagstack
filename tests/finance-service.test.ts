@@ -390,6 +390,7 @@ describe('Finance Domain Business Logic Tests', () => {
       amount: 50000,
       date: '2026-03-01',
       merchantName: 'Store',
+      skipBalanceCheck: true,
     });
 
     const afterExpense = service.getAccountById(acc!.id, userId);

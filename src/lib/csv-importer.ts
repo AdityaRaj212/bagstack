@@ -1,3 +1,4 @@
+import { isISODate } from './ledger-input';
 import { toMinorUnits } from './money';
 import { readMarkerCell } from './statements/values';
 
@@ -145,6 +146,7 @@ export function processCsvRows(
   for (const row of rows) {
     const rawDate = row[mapping.dateColumn] || '';
     const date = normalizeDate(rawDate);
+    if (!isISODate(date)) continue; // such as 31/02/2026
     const description = row[mapping.descriptionColumn] || 'Unknown Transaction';
 
     let amount = 0;
