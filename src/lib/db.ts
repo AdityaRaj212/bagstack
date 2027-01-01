@@ -6,6 +6,18 @@ let globalDb: any = null;
 let globalDbUrl: string | null = null;
 let syncTimer: any = null;
 let lastSyncTime = 0;
+let reachedTurso = false;
+
+/** The next getDb() opens a new one. */
+function dropConnection() {
+  try { globalDb?.close?.(); } catch { }
+  globalDb = null;
+  globalDbUrl = null;
+  if (syncTimer) {
+    clearInterval(syncTimer);
+    syncTimer = null;
+  }
+}
 
 let isHealing = false;
 function handleWalConflict() {
@@ -13,19 +25,7 @@ function handleWalConflict() {
   isHealing = true;
   try {
     console.warn('[TURSO] Healing local replica state from WalConflict...');
-    if (globalDb) {
-      try {
-        if (typeof globalDb.close === 'function') {
-          globalDb.close();
-        }
-      } catch { }
-      globalDb = null;
-      globalDbUrl = null;
-    }
-    if (syncTimer) {
-      clearInterval(syncTimer);
-      syncTimer = null;
-    }
+    dropConnection();
 
     const isVercel = Boolean(process.env.VERCEL);
     const dataDir = isVercel ? '/tmp' : path.join(process.cwd(), 'data');
@@ -45,7 +45,46 @@ function handleWalConflict() {
   }
 }
 
+/** Connections with a transaction open right now. */
+const inProgress = new WeakSet<object>();
+
+const isReplicaConflict = (err: any) => /WalConflict|InvalidLocalState/.test(err?.message || '');
+
+/**
+ * Runs `work` so that all of its writes are saved, or none. Called inside another one, it joins it: an
+ * error must then reach the outermost call, because that is where everything is undone.
+ *
+ * `work` cannot be async, as other requests would write into the same transaction while it waits. On Turso
+ * every statement in here is a trip to the server, reads included, so check the input before, not inside.
+ */
+export function inTransaction<T>(db: DatabaseSync, work: () => T): T {
+  if (inProgress.has(db)) return work();
+
+  let result: T;
+  inProgress.add(db);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    result = work();
+    if (result instanceof Promise) throw new Error('A transaction cannot wait for async work');
+    db.exec('COMMIT');
+  } catch (err) {
+    let undone = true;
+    try { db.exec('ROLLBACK'); } catch { undone = false; }
+    inProgress.delete(db);
+    if (db === globalDb) {
+      if (isReplicaConflict(err)) handleWalConflict();
+      // The server undoes it by itself when the network is gone, but this connection would stay stuck in it
+      else if (!undone) dropConnection();
+    }
+    throw err;
+  }
+  inProgress.delete(db);
+  if (db === globalDb) syncTurso(true);
+  return result;
+}
+
 export function syncTurso(force = false) {
+  if (globalDb && inProgress.has(globalDb)) return; // after the commit
   if (globalDb && typeof globalDb.sync === 'function') {
     const now = Date.now();
     // On reads, sync at most once every 1500ms; on writes (force=true), sync immediately
@@ -55,8 +94,7 @@ export function syncTurso(force = false) {
         lastSyncTime = Date.now();
       } catch (e: any) {
         console.warn('[TURSO SYNC ERROR]', e);
-        const msg = e?.message || '';
-        if (msg.includes('WalConflict') || msg.includes('InvalidLocalState')) {
+        if (isReplicaConflict(e)) {
           handleWalConflict();
         }
       }
@@ -64,12 +102,15 @@ export function syncTurso(force = false) {
   }
 }
 
-function attachAutoSync(db: any) {
+export function attachAutoSync(db: any) {
   if (!db || typeof db.sync !== 'function') return;
   if (typeof db.prepare === 'function') {
     const originalPrepare = db.prepare.bind(db);
     db.prepare = function (sql: string) {
       const stmt = originalPrepare(sql);
+      // The driver's own get() leaves the read open, and until it is garbage-collected the whole connection
+      // keeps seeing the data as it was: balances were added up without the transaction just saved.
+      stmt.get = (...args: any[]) => stmt.all(...args)[0];
       const isWrite = /^\s*(INSERT|UPDATE|DELETE|REPLACE|ALTER|CREATE|DROP)\b/i.test(sql);
       if (isWrite && typeof stmt.run === 'function') {
         const originalRun = stmt.run.bind(stmt);
@@ -79,8 +120,8 @@ function attachAutoSync(db: any) {
             syncTurso(true); // Push changes to Turso cloud immediately on write!
             return result;
           } catch (runErr: any) {
-            const msg = runErr?.message || '';
-            if (msg.includes('WalConflict') || msg.includes('InvalidLocalState')) {
+            // In a transaction, one statement can't be repeated on a new connection: all of it is undone instead
+            if (isReplicaConflict(runErr) && !inProgress.has(db)) {
               console.warn('[TURSO] WalConflict detected on write, self-healing replica and retrying...');
               handleWalConflict();
               if (globalDb) {
@@ -125,19 +166,7 @@ export function getDb(dbPath?: string): any {
 
   // Environment/database changed, so discard old connection.
   if (globalDb && !dbPath && globalDbUrl !== tursoUrl) {
-    try {
-      if (typeof globalDb.close === 'function') {
-        globalDb.close();
-      }
-    } catch { }
-
-    globalDb = null;
-    globalDbUrl = null;
-
-    if (syncTimer) {
-      clearInterval(syncTimer);
-      syncTimer = null;
-    }
+    dropConnection();
   }
 
   let resolvedPath = dbPath;
@@ -192,6 +221,7 @@ export function getDb(dbPath?: string): any {
       }
 
       lastSyncTime = Date.now();
+      reachedTurso = true;
       console.log('[TURSO] Connected and synchronized with Turso cloud at:', tursoUrl);
 
       // Automatically sync writes to Turso cloud
@@ -205,6 +235,8 @@ export function getDb(dbPath?: string): any {
         if (syncTimer?.unref) syncTimer.unref();
       }
     } catch (err) {
+      // When a working connection is lost, an error is better than saving to a file that Turso never sees
+      if (reachedTurso) throw err;
       console.warn('[TURSO] Falling back to local node:sqlite:', err);
       db = new DatabaseSync(resolvedPath);
     }

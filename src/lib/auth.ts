@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getDb, seedDefaultCategories } from './db';
+import { getDb, inTransaction, seedDefaultCategories } from './db';
 import { NotFoundError, ValidationError } from './ledger-input';
 
 export interface UserSession {
@@ -268,24 +268,26 @@ export function deleteUser(userId: string): boolean {
 
   const db = getDb();
   // Clean up all related user records
-  db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM transactions WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM accounts WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM categories WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM goals WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM budgets WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM recurring_transactions WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM subscriptions WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM investments WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM loans WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM rules WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM tags WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM merchants WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM user_preferences WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM ai_import_rows WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM ai_import_batches WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM ai_usage_log WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  inTransaction(db, () => {
+    db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM transactions WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM accounts WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM categories WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM goals WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM budgets WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM recurring_transactions WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM subscriptions WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM investments WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM loans WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM rules WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM tags WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM merchants WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM user_preferences WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM ai_import_rows WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM ai_import_batches WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM ai_usage_log WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId);
+  });
   return true;
 }
 

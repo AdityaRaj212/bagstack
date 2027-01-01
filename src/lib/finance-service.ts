@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { getDb, syncTurso } from './db';
+import { getDb, inTransaction, syncTurso } from './db';
 import { toMonthKey } from './date';
 import { toMinorUnits, addMoney, subtractMoney, sumMoney, formatMoney } from './money';
 import {
@@ -208,8 +208,10 @@ export class FinanceService {
     const account = this.getAccountById(accountId, userId);
     if (!account) throw new Error('Account not found');
 
-    this.db.prepare('UPDATE accounts SET is_default = 0 WHERE user_id = ?').run(userId);
-    this.db.prepare('UPDATE accounts SET is_default = 1 WHERE id = ? AND user_id = ?').run(accountId, userId);
+    inTransaction(this.db, () => {
+      this.db.prepare('UPDATE accounts SET is_default = 0 WHERE user_id = ?').run(userId);
+      this.db.prepare('UPDATE accounts SET is_default = 1 WHERE id = ? AND user_id = ?').run(accountId, userId);
+    });
 
     return this.getAccountById(accountId, userId);
   }
@@ -228,38 +230,40 @@ export class FinanceService {
     const isFirstAccount = (countRow?.c || 0) === 0;
     const shouldBeDefault = data.isDefault || isFirstAccount;
 
-    if (shouldBeDefault) {
-      this.db.prepare('UPDATE accounts SET is_default = 0 WHERE user_id = ?').run(data.userId);
-    }
+    inTransaction(this.db, () => {
+      if (shouldBeDefault) {
+        this.db.prepare('UPDATE accounts SET is_default = 0 WHERE user_id = ?').run(data.userId);
+      }
 
-    const stmt = this.db.prepare(`
-      INSERT INTO accounts (
-        id, user_id, name, institution, type, currency,
-        opening_balance, current_balance, credit_limit,
-        billing_cycle_day, due_date_day, interest_rate,
-        icon, color, notes, include_in_net_worth, is_default
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+      const stmt = this.db.prepare(`
+        INSERT INTO accounts (
+          id, user_id, name, institution, type, currency,
+          opening_balance, current_balance, credit_limit,
+          billing_cycle_day, due_date_day, interest_rate,
+          icon, color, notes, include_in_net_worth, is_default
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
 
-    stmt.run(
-      id,
-      data.userId,
-      data.name,
-      data.institution || '',
-      data.type,
-      currency,
-      openingBalance,
-      currentBalance,
-      data.creditLimit || 0,
-      data.billingCycleDay || 1,
-      data.dueDateDay || 20,
-      data.interestRate || 0,
-      data.icon || (data.type === 'credit_card' ? 'credit-card' : 'wallet'),
-      data.color || '#4F46E5',
-      data.notes || '',
-      data.includeInNetWorth !== false ? 1 : 0,
-      shouldBeDefault ? 1 : 0
-    );
+      stmt.run(
+        id,
+        data.userId,
+        data.name,
+        data.institution || '',
+        data.type,
+        currency,
+        openingBalance,
+        currentBalance,
+        data.creditLimit || 0,
+        data.billingCycleDay || 1,
+        data.dueDateDay || 20,
+        data.interestRate || 0,
+        data.icon || (data.type === 'credit_card' ? 'credit-card' : 'wallet'),
+        data.color || '#4F46E5',
+        data.notes || '',
+        data.includeInNetWorth !== false ? 1 : 0,
+        shouldBeDefault ? 1 : 0
+      );
+    });
 
     return this.getAccountById(id, data.userId)!;
   }
@@ -268,36 +272,30 @@ export class FinanceService {
     const acc = this.getAccountById(id, userId);
     if (!acc) throw new Error('Account not found');
 
-    // 1. Clean up associated transactions (and child splits/tags) first to prevent FK RESTRICT failure
-    const relatedTx = this.db.prepare(
-      'SELECT id FROM transactions WHERE (account_id = ? OR destination_account_id = ?) AND user_id = ?'
-    ).all(id, id, userId) as any[];
-
-    if (relatedTx && relatedTx.length > 0) {
-      for (const tx of relatedTx) {
-        this.db.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(tx.id);
-        this.db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(tx.id);
+    inTransaction(this.db, () => {
+      // 1. Clean up associated transactions (and child splits/tags) first to prevent FK RESTRICT failure
+      const related = '(account_id = ? OR destination_account_id = ?) AND user_id = ?';
+      for (const table of ['transaction_splits', 'transaction_tags']) {
+        this.db.prepare(`DELETE FROM ${table} WHERE transaction_id IN (SELECT id FROM transactions WHERE ${related})`).run(id, id, userId);
       }
-      this.db.prepare(
-        'DELETE FROM transactions WHERE (account_id = ? OR destination_account_id = ?) AND user_id = ?'
-      ).run(id, id, userId);
-    }
+      this.db.prepare(`DELETE FROM transactions WHERE ${related}`).run(id, id, userId);
 
-    // 2. Clean up other referencing entities
-    this.db.prepare('DELETE FROM recurring_transactions WHERE account_id = ? AND user_id = ?').run(id, userId);
-    this.db.prepare('DELETE FROM subscriptions WHERE account_id = ? AND user_id = ?').run(id, userId);
-    this.db.prepare('DELETE FROM investments WHERE account_id = ? AND user_id = ?').run(id, userId);
-    this.db.prepare('DELETE FROM loans WHERE account_id = ? AND user_id = ?').run(id, userId);
-    this.db.prepare('DELETE FROM reconciliations WHERE account_id = ? AND user_id = ?').run(id, userId);
+      // 2. Clean up other referencing entities
+      this.db.prepare('DELETE FROM recurring_transactions WHERE account_id = ? AND user_id = ?').run(id, userId);
+      this.db.prepare('DELETE FROM subscriptions WHERE account_id = ? AND user_id = ?').run(id, userId);
+      this.db.prepare('DELETE FROM investments WHERE account_id = ? AND user_id = ?').run(id, userId);
+      this.db.prepare('DELETE FROM loans WHERE account_id = ? AND user_id = ?').run(id, userId);
+      this.db.prepare('DELETE FROM reconciliations WHERE account_id = ? AND user_id = ?').run(id, userId);
 
-    // 3. Now delete the account itself
-    this.db.prepare('DELETE FROM accounts WHERE id = ? AND user_id = ?').run(id, userId);
+      // 3. Now delete the account itself
+      this.db.prepare('DELETE FROM accounts WHERE id = ? AND user_id = ?').run(id, userId);
 
-    // 4. If default account was deleted, ensure another account becomes default
-    const remaining = this.db.prepare('SELECT id FROM accounts WHERE user_id = ? LIMIT 1').get(userId) as any;
-    if (remaining) {
-      this.setDefaultAccount(userId, remaining.id);
-    }
+      // 4. If default account was deleted, ensure another account becomes default
+      const remaining = this.db.prepare('SELECT id FROM accounts WHERE user_id = ? LIMIT 1').get(userId) as any;
+      if (remaining) {
+        this.setDefaultAccount(userId, remaining.id);
+      }
+    });
     return { success: true };
   }
 
@@ -306,96 +304,64 @@ export class FinanceService {
     if (data.openingBalance !== undefined) assertMinorUnits(data.openingBalance, 'Opening balance', ANY_SIGN);
     if (data.creditLimit !== undefined) assertMinorUnits(data.creditLimit, 'Credit limit', 0);
 
-    const stmt = this.db.prepare(`
-      UPDATE accounts SET
-        name = COALESCE(?, name),
-        institution = COALESCE(?, institution),
-        type = COALESCE(?, type),
-        opening_balance = COALESCE(?, opening_balance),
-        credit_limit = COALESCE(?, credit_limit),
-        icon = COALESCE(?, icon),
-        color = COALESCE(?, color),
-        notes = COALESCE(?, notes),
-        include_in_net_worth = COALESCE(?, include_in_net_worth),
-        updated_at = datetime('now')
-      WHERE id = ? AND user_id = ?
-    `);
+    inTransaction(this.db, () => {
+      const stmt = this.db.prepare(`
+        UPDATE accounts SET
+          name = COALESCE(?, name),
+          institution = COALESCE(?, institution),
+          type = COALESCE(?, type),
+          opening_balance = COALESCE(?, opening_balance),
+          credit_limit = COALESCE(?, credit_limit),
+          icon = COALESCE(?, icon),
+          color = COALESCE(?, color),
+          notes = COALESCE(?, notes),
+          include_in_net_worth = COALESCE(?, include_in_net_worth),
+          updated_at = datetime('now')
+        WHERE id = ? AND user_id = ?
+      `);
 
-    stmt.run(
-      data.name ?? null,
-      data.institution ?? null,
-      data.type ?? null,
-      data.openingBalance !== undefined ? data.openingBalance : null,
-      data.creditLimit ?? null,
-      data.icon ?? null,
-      data.color ?? null,
-      data.notes ?? null,
-      data.includeInNetWorth !== undefined ? (data.includeInNetWorth ? 1 : 0) : null,
-      id,
-      userId
-    );
+      stmt.run(
+        data.name ?? null,
+        data.institution ?? null,
+        data.type ?? null,
+        data.openingBalance !== undefined ? data.openingBalance : null,
+        data.creditLimit ?? null,
+        data.icon ?? null,
+        data.color ?? null,
+        data.notes ?? null,
+        data.includeInNetWorth !== undefined ? (data.includeInNetWorth ? 1 : 0) : null,
+        id,
+        userId
+      );
 
-    // If opening_balance was updated, recalculate current_balance!
-    if (data.openingBalance !== undefined) {
-      this.recalculateAccountBalance(id);
-    }
+      // If opening_balance was updated, recalculate current_balance!
+      if (data.openingBalance !== undefined) {
+        this.recalculateAccountBalance(id);
+      }
+    });
 
     return this.getAccountById(id, userId);
   }
 
   // --- RECALCULATE ACCOUNT BALANCE ---
+  /** The opening balance and every transaction, added up in one statement. What raises money held lowers money owed. */
   recalculateAccountBalance(accountId: string) {
-    const acc = this.db.prepare('SELECT * FROM accounts WHERE id = ?').get(accountId) as any;
-    if (!acc) return;
-
-    let balance = acc.opening_balance;
-    const isOwed = OWED_ACCOUNT_TYPES.includes(acc.type);
-
-    // Sum all non-deleted transactions for this account
-    const txs = this.db.prepare(`
-      SELECT type, amount, transfer_group_id, transfer_peer_account_id, destination_account_id
-      FROM transactions 
-      WHERE account_id = ? AND is_deleted = 0
-    `).all(accountId) as any[];
-
-    for (const tx of txs) {
-      if (tx.type === 'income') {
-        if (isOwed) {
-          balance -= tx.amount; // a refund reduces what is owed
-        } else {
-          balance += tx.amount;
-        }
-      } else if (tx.type === 'expense') {
-        if (isOwed) {
-          balance += tx.amount; // spending increases what is owed
-        } else {
-          balance -= tx.amount;
-        }
-      } else if (tx.type === 'transfer') {
-        // A transfer out (has destination_account_id) decreases balance
-        // A transfer in (has transfer_peer_account_id) increases balance (or reduces what is owed)
-        if (tx.destination_account_id) {
-          // Outgoing transfer
-          if (isOwed) {
-            balance += tx.amount; // money drawn from a card or loan increases what is owed
-          } else {
-            balance -= tx.amount; // bank sending money decreases balance
-          }
-        } else {
-          // Incoming transfer
-          if (isOwed) {
-            balance -= tx.amount; // a repayment decreases what is owed
-          } else {
-            balance += tx.amount;
-          }
-        }
-      }
-    }
-
-    this.db.prepare("UPDATE accounts SET current_balance = ?, updated_at = datetime('now') WHERE id = ?")
-      .run(balance, accountId);
-
-    return balance;
+    this.db.prepare(`
+      UPDATE accounts SET
+        current_balance = opening_balance + (CASE WHEN type IN (${OWED_ACCOUNT_TYPES.map(() => '?').join(', ')}) THEN -1 ELSE 1 END) * COALESCE((
+          SELECT SUM(CASE
+            WHEN t.type = 'income' THEN t.amount
+            WHEN t.type = 'expense' THEN -t.amount
+            WHEN t.type = 'transfer' AND COALESCE(t.destination_account_id, '') != '' THEN -t.amount -- the sending half
+            WHEN t.type = 'transfer' THEN t.amount
+            ELSE 0
+          END)
+          FROM transactions t
+          WHERE t.account_id = accounts.id AND t.is_deleted = 0
+        ), 0),
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).run(...OWED_ACCOUNT_TYPES, accountId);
   }
 
   // --- MERCHANTS & AUTO-CATEGORIZATION ---
@@ -490,15 +456,17 @@ export class FinanceService {
       ).get(userId, newName.toLowerCase(), id) as any;
 
       if (duplicate) {
-        this.db.prepare(`
-          INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id)
-          SELECT transaction_id, ? FROM transaction_tags WHERE tag_id = ?
-        `).run(duplicate.id, id);
-        this.db.prepare('DELETE FROM transaction_tags WHERE tag_id = ?').run(id);
-        this.db.prepare('DELETE FROM tags WHERE id = ? AND user_id = ?').run(id, userId);
-        if (data.color) {
-          this.db.prepare('UPDATE tags SET color = ? WHERE id = ?').run(newColor, duplicate.id);
-        }
+        inTransaction(this.db, () => {
+          this.db.prepare(`
+            INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id)
+            SELECT transaction_id, ? FROM transaction_tags WHERE tag_id = ?
+          `).run(duplicate.id, id);
+          this.db.prepare('DELETE FROM transaction_tags WHERE tag_id = ?').run(id);
+          this.db.prepare('DELETE FROM tags WHERE id = ? AND user_id = ?').run(id, userId);
+          if (data.color) {
+            this.db.prepare('UPDATE tags SET color = ? WHERE id = ?').run(newColor, duplicate.id);
+          }
+        });
         return { ...duplicate, color: newColor };
       }
     }
@@ -514,8 +482,10 @@ export class FinanceService {
     const existing = this.db.prepare('SELECT id FROM tags WHERE id = ? AND user_id = ?').get(id, userId);
     if (!existing) throw new Error('Tag not found');
 
-    this.db.prepare('DELETE FROM transaction_tags WHERE tag_id = ?').run(id);
-    this.db.prepare('DELETE FROM tags WHERE id = ? AND user_id = ?').run(id, userId);
+    inTransaction(this.db, () => {
+      this.db.prepare('DELETE FROM transaction_tags WHERE tag_id = ?').run(id);
+      this.db.prepare('DELETE FROM tags WHERE id = ? AND user_id = ?').run(id, userId);
+    });
     return { success: true };
   }
 
@@ -678,13 +648,15 @@ export class FinanceService {
 
     if (!existing) throw new Error('Category not found');
 
-    // Reassign subcategories if this is a parent
-    this.db.prepare(`
-      UPDATE categories SET parent_id = NULL WHERE parent_id = ? AND user_id = ?
-    `).run(id, userId);
+    inTransaction(this.db, () => {
+      // Reassign subcategories if this is a parent
+      this.db.prepare(`
+        UPDATE categories SET parent_id = NULL WHERE parent_id = ? AND user_id = ?
+      `).run(id, userId);
 
-    // Delete category
-    this.db.prepare('DELETE FROM categories WHERE id = ? AND user_id = ?').run(id, userId);
+      // Delete category
+      this.db.prepare('DELETE FROM categories WHERE id = ? AND user_id = ?').run(id, userId);
+    });
     return { success: true };
   }
 
@@ -755,6 +727,15 @@ export class FinanceService {
   // --- TRANSACTIONS & TRANSFERS ---
 
   createTransaction(dto: CreateTransactionDTO) {
+    const saved = inTransaction(this.db, this.prepareTransaction(dto));
+    return dto.type === 'transfer' ? saved : this.getTransactionById(saved.id, dto.userId);
+  }
+
+  /**
+   * Checks a transaction and returns the step that saves it. For an operation that saves more than this
+   * alone: check first, then run the step with the other writes in one `inTransaction`.
+   */
+  prepareTransaction(dto: CreateTransactionDTO): () => { id: string; transferGroupId?: string } {
     const {
       userId,
       accountId,
@@ -781,8 +762,6 @@ export class FinanceService {
     const account = this.requireAccount(accountId, userId, 'Source account');
     if (type !== 'income' && !skipBalanceCheck) this.requireFunds(userId, [{ accountId, change: -amount }]);
 
-    const merchantId = merchantName ? this.findOrCreateMerchant(userId, merchantName, categoryId) : null;
-
     if (type === 'transfer') {
       if (!destinationAccountId) {
         throw new ValidationError('Destination account is required for transfers');
@@ -793,51 +772,121 @@ export class FinanceService {
 
       const destAccount = this.requireAccount(destinationAccountId, userId, 'Destination account');
 
-      const transferGroupId = `trf_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      const outTxId = `tx_${Date.now()}_out_${Math.random().toString(36).substring(2, 5)}`;
-      const inTxId = `tx_${Date.now()}_in_${Math.random().toString(36).substring(2, 5)}`;
+      return () => {
+        if (merchantName) this.findOrCreateMerchant(userId, merchantName, categoryId);
+        const transferGroupId = `trf_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+        const outTxId = `tx_${Date.now()}_out_${Math.random().toString(36).substring(2, 5)}`;
+        const inTxId = `tx_${Date.now()}_in_${Math.random().toString(36).substring(2, 5)}`;
 
-      // 1. Outgoing transfer leg
+        // 1. Outgoing transfer leg
+        this.db.prepare(`
+          INSERT INTO transactions (
+            id, user_id, account_id, type, amount, currency, date,
+            notes, status, transfer_group_id, destination_account_id, loan_id
+          ) VALUES (?, ?, ?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          outTxId,
+          userId,
+          accountId,
+          amount,
+          account.currency,
+          date,
+          notes || `Transfer to ${destAccount.name}`,
+          status,
+          transferGroupId,
+          destinationAccountId,
+          loanId || null
+        );
+
+        // 2. Incoming transfer leg
+        this.db.prepare(`
+          INSERT INTO transactions (
+            id, user_id, account_id, type, amount, currency, date,
+            notes, status, transfer_group_id, transfer_peer_account_id, loan_id
+          ) VALUES (?, ?, ?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          inTxId,
+          userId,
+          destinationAccountId,
+          amount,
+          destAccount.currency,
+          date,
+          notes || `Transfer from ${account.name}`,
+          status,
+          transferGroupId,
+          accountId,
+          loanId || null
+        );
+
+        // Save tags for transfer legs
+        if (tags.length > 0) {
+          const linkInsert = this.db.prepare(`
+            INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
+          `);
+
+          for (const tag of tags) {
+            const cleanTag = tag.trim().replace(/^#/, '');
+            if (!cleanTag) continue;
+            const tagObj = this.createTag(userId, cleanTag);
+            linkInsert.run(outTxId, tagObj.id);
+            linkInsert.run(inTxId, tagObj.id);
+          }
+        }
+
+        // Recalculate balances for both accounts
+        this.recalculateAccountBalance(accountId);
+        this.recalculateAccountBalance(destinationAccountId);
+
+        return {
+          id: outTxId,
+          transferGroupId,
+          linkedId: inTxId,
+          type: 'transfer',
+          amount,
+          fromAccount: account.name,
+          toAccount: destAccount.name,
+        };
+      };
+    }
+
+    // Expense or Income
+    return () => {
+      const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const merchantId = merchantName ? this.findOrCreateMerchant(userId, merchantName, categoryId) : null;
       this.db.prepare(`
         INSERT INTO transactions (
           id, user_id, account_id, type, amount, currency, date,
-          notes, status, transfer_group_id, destination_account_id, loan_id
-        ) VALUES (?, ?, ?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?)
+          merchant_id, merchant_name, category_id, notes, status, loan_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        outTxId,
+        txId,
         userId,
         accountId,
+        type,
         amount,
         account.currency,
         date,
-        notes || `Transfer to ${destAccount.name}`,
+        merchantId,
+        merchantName || null,
+        categoryId || null,
+        notes || null,
         status,
-        transferGroupId,
-        destinationAccountId,
         loanId || null
       );
 
-      // 2. Incoming transfer leg
-      this.db.prepare(`
-        INSERT INTO transactions (
-          id, user_id, account_id, type, amount, currency, date,
-          notes, status, transfer_group_id, transfer_peer_account_id, loan_id
-        ) VALUES (?, ?, ?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        inTxId,
-        userId,
-        destinationAccountId,
-        amount,
-        destAccount.currency,
-        date,
-        notes || `Transfer from ${account.name}`,
-        status,
-        transferGroupId,
-        accountId,
-        loanId || null
-      );
+      // Save splits if provided
+      if (splits.length > 0) {
+        const splitStmt = this.db.prepare(`
+          INSERT INTO transaction_splits (id, transaction_id, category_id, amount, notes)
+          VALUES (?, ?, ?, ?, ?)
+        `);
+        for (const split of splits) {
+          const splitId = `sp_${crypto.randomUUID()}`;
+          splitStmt.run(splitId, txId, split.categoryId ?? null, split.amount, split.notes || null);
+        }
+      }
 
-      // Save tags for transfer legs
+      // Save tags
       if (tags.length > 0) {
         const linkInsert = this.db.prepare(`
           INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
@@ -847,79 +896,15 @@ export class FinanceService {
           const cleanTag = tag.trim().replace(/^#/, '');
           if (!cleanTag) continue;
           const tagObj = this.createTag(userId, cleanTag);
-          linkInsert.run(outTxId, tagObj.id);
-          linkInsert.run(inTxId, tagObj.id);
+          linkInsert.run(txId, tagObj.id);
         }
       }
 
-      // Recalculate balances for both accounts
+      // Recalculate account balance
       this.recalculateAccountBalance(accountId);
-      this.recalculateAccountBalance(destinationAccountId);
 
-      return {
-        id: outTxId,
-        transferGroupId,
-        linkedId: inTxId,
-        type: 'transfer',
-        amount,
-        fromAccount: account.name,
-        toAccount: destAccount.name,
-      };
-    }
-
-    // Expense or Income
-    const txId = `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    this.db.prepare(`
-      INSERT INTO transactions (
-        id, user_id, account_id, type, amount, currency, date,
-        merchant_id, merchant_name, category_id, notes, status, loan_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      txId,
-      userId,
-      accountId,
-      type,
-      amount,
-      account.currency,
-      date,
-      merchantId,
-      merchantName || null,
-      categoryId || null,
-      notes || null,
-      status,
-      loanId || null
-    );
-
-    // Save splits if provided
-    if (splits.length > 0) {
-      const splitStmt = this.db.prepare(`
-        INSERT INTO transaction_splits (id, transaction_id, category_id, amount, notes)
-        VALUES (?, ?, ?, ?, ?)
-      `);
-      for (const split of splits) {
-        const splitId = `sp_${crypto.randomUUID()}`;
-        splitStmt.run(splitId, txId, split.categoryId ?? null, split.amount, split.notes || null);
-      }
-    }
-
-    // Save tags
-    if (tags.length > 0) {
-      const linkInsert = this.db.prepare(`
-        INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
-      `);
-
-      for (const tag of tags) {
-        const cleanTag = tag.trim().replace(/^#/, '');
-        if (!cleanTag) continue;
-        const tagObj = this.createTag(userId, cleanTag);
-        linkInsert.run(txId, tagObj.id);
-      }
-    }
-
-    // Recalculate account balance
-    this.recalculateAccountBalance(accountId);
-
-    return this.getTransactionById(txId, userId);
+      return { id: txId };
+    };
   }
 
   getTransactionById(id: string, userId: string) {
@@ -1015,53 +1000,55 @@ export class FinanceService {
         ...(inLeg ? [{ accountId: newDestAccountId, change: newAmount }] : []),
       ]);
 
-      const oldAccountsToRecalc = new Set<string>();
-      if (outLeg) oldAccountsToRecalc.add(outLeg.account_id);
-      if (inLeg) oldAccountsToRecalc.add(inLeg.account_id);
+      inTransaction(this.db, () => {
+        const oldAccountsToRecalc = new Set<string>();
+        if (outLeg) oldAccountsToRecalc.add(outLeg.account_id);
+        if (inLeg) oldAccountsToRecalc.add(inLeg.account_id);
 
-      // Update outgoing leg
-      if (outLeg) {
-        this.db.prepare(`
-          UPDATE transactions
-          SET account_id = ?, amount = ?, date = ?, notes = ?, destination_account_id = ?, status = ?
-          WHERE id = ?
-        `).run(newAccountId, newAmount, newDate, newNotes, newDestAccountId, newStatus, outLeg.id);
-      }
+        // Update outgoing leg
+        if (outLeg) {
+          this.db.prepare(`
+            UPDATE transactions
+            SET account_id = ?, amount = ?, date = ?, notes = ?, destination_account_id = ?, status = ?
+            WHERE id = ?
+          `).run(newAccountId, newAmount, newDate, newNotes, newDestAccountId, newStatus, outLeg.id);
+        }
 
-      // Update incoming leg
-      if (inLeg) {
-        this.db.prepare(`
-          UPDATE transactions
-          SET account_id = ?, amount = ?, date = ?, notes = ?, transfer_peer_account_id = ?, status = ?
-          WHERE id = ?
-        `).run(newDestAccountId, newAmount, newDate, newNotes, newAccountId, newStatus, inLeg.id);
-      }
+        // Update incoming leg
+        if (inLeg) {
+          this.db.prepare(`
+            UPDATE transactions
+            SET account_id = ?, amount = ?, date = ?, notes = ?, transfer_peer_account_id = ?, status = ?
+            WHERE id = ?
+          `).run(newDestAccountId, newAmount, newDate, newNotes, newAccountId, newStatus, inLeg.id);
+        }
 
-      // Update tags if provided for transfer legs
-      if (data.tags !== undefined) {
-        const txIds = [outLeg?.id, inLeg?.id].filter(Boolean);
-        for (const tid of txIds) {
-          this.db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(tid);
-          if (data.tags.length > 0) {
-            const linkInsert = this.db.prepare(`
-              INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
-            `);
-            for (const tag of data.tags) {
-              const cleanTag = tag.trim().replace(/^#/, '');
-              if (!cleanTag) continue;
-              const tagObj = this.createTag(userId, cleanTag);
-              linkInsert.run(tid, tagObj.id);
+        // Update tags if provided for transfer legs
+        if (data.tags !== undefined) {
+          const txIds = [outLeg?.id, inLeg?.id].filter(Boolean);
+          for (const tid of txIds) {
+            this.db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(tid);
+            if (data.tags.length > 0) {
+              const linkInsert = this.db.prepare(`
+                INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
+              `);
+              for (const tag of data.tags) {
+                const cleanTag = tag.trim().replace(/^#/, '');
+                if (!cleanTag) continue;
+                const tagObj = this.createTag(userId, cleanTag);
+                linkInsert.run(tid, tagObj.id);
+              }
             }
           }
         }
-      }
 
-      oldAccountsToRecalc.add(newAccountId);
-      oldAccountsToRecalc.add(newDestAccountId);
+        oldAccountsToRecalc.add(newAccountId);
+        oldAccountsToRecalc.add(newDestAccountId);
 
-      for (const accId of oldAccountsToRecalc) {
-        this.recalculateAccountBalance(accId);
-      }
+        for (const accId of oldAccountsToRecalc) {
+          this.recalculateAccountBalance(accId);
+        }
+      });
 
       return this.getTransactionById(id, userId);
     }
@@ -1080,63 +1067,66 @@ export class FinanceService {
       { accountId: oldAccountId, change: -signed(existing.type, existing.amount) },
       { accountId: newAccountId, change: signed(newType, newAmount) },
     ]);
-    const merchantId = newMerchantName ? this.findOrCreateMerchant(userId, newMerchantName, newCategoryId) : null;
 
-    this.db.prepare(`
-      UPDATE transactions
-      SET account_id = ?, type = ?, amount = ?, date = ?, merchant_id = ?,
-          merchant_name = ?, category_id = ?, notes = ?, status = ?
-      WHERE id = ? AND user_id = ?
-    `).run(
-      newAccountId,
-      newType,
-      newAmount,
-      newDate,
-      merchantId,
-      newMerchantName || null,
-      newCategoryId || null,
-      newNotes || null,
-      newStatus,
-      id,
-      userId
-    );
+    inTransaction(this.db, () => {
+      const merchantId = newMerchantName ? this.findOrCreateMerchant(userId, newMerchantName, newCategoryId) : null;
 
-    // Update splits if provided
-    if (data.splits !== undefined) {
-      this.db.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
-      if (data.splits.length > 0) {
-        const splitStmt = this.db.prepare(`
-          INSERT INTO transaction_splits (id, transaction_id, category_id, amount, notes)
-          VALUES (?, ?, ?, ?, ?)
-        `);
-        for (const split of data.splits) {
-          const splitId = `sp_${crypto.randomUUID()}`;
-          splitStmt.run(splitId, id, split.categoryId, split.amount, split.notes || null);
+      this.db.prepare(`
+        UPDATE transactions
+        SET account_id = ?, type = ?, amount = ?, date = ?, merchant_id = ?,
+            merchant_name = ?, category_id = ?, notes = ?, status = ?
+        WHERE id = ? AND user_id = ?
+      `).run(
+        newAccountId,
+        newType,
+        newAmount,
+        newDate,
+        merchantId,
+        newMerchantName || null,
+        newCategoryId || null,
+        newNotes || null,
+        newStatus,
+        id,
+        userId
+      );
+
+      // Update splits if provided
+      if (data.splits !== undefined) {
+        this.db.prepare('DELETE FROM transaction_splits WHERE transaction_id = ?').run(id);
+        if (data.splits.length > 0) {
+          const splitStmt = this.db.prepare(`
+            INSERT INTO transaction_splits (id, transaction_id, category_id, amount, notes)
+            VALUES (?, ?, ?, ?, ?)
+          `);
+          for (const split of data.splits) {
+            const splitId = `sp_${crypto.randomUUID()}`;
+            splitStmt.run(splitId, id, split.categoryId, split.amount, split.notes || null);
+          }
         }
       }
-    }
 
-    // Update tags if provided
-    if (data.tags !== undefined) {
-      this.db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(id);
-      if (data.tags.length > 0) {
-        const linkInsert = this.db.prepare(`
-          INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
-        `);
-        for (const tag of data.tags) {
-          const cleanTag = tag.trim().replace(/^#/, '');
-          if (!cleanTag) continue;
-          const tagObj = this.createTag(userId, cleanTag);
-          linkInsert.run(id, tagObj.id);
+      // Update tags if provided
+      if (data.tags !== undefined) {
+        this.db.prepare('DELETE FROM transaction_tags WHERE transaction_id = ?').run(id);
+        if (data.tags.length > 0) {
+          const linkInsert = this.db.prepare(`
+            INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
+          `);
+          for (const tag of data.tags) {
+            const cleanTag = tag.trim().replace(/^#/, '');
+            if (!cleanTag) continue;
+            const tagObj = this.createTag(userId, cleanTag);
+            linkInsert.run(id, tagObj.id);
+          }
         }
       }
-    }
 
-    // Recalculate balances
-    this.recalculateAccountBalance(oldAccountId);
-    if (newAccountId !== oldAccountId) {
-      this.recalculateAccountBalance(newAccountId);
-    }
+      // Recalculate balances
+      this.recalculateAccountBalance(oldAccountId);
+      if (newAccountId !== oldAccountId) {
+        this.recalculateAccountBalance(newAccountId);
+      }
+    });
 
     return this.getTransactionById(id, userId);
   }
@@ -1321,43 +1311,45 @@ export class FinanceService {
       }
     } catch {}
 
-    if (tx.transfer_group_id) {
-      // It's a transfer pair! Delete both legs
+    return inTransaction(this.db, () => {
+      if (tx.transfer_group_id) {
+        // It's a transfer pair! Delete both legs
+        if (permanent) {
+          this.db.prepare('DELETE FROM transactions WHERE transfer_group_id = ?').run(tx.transfer_group_id);
+          try {
+            this.db.prepare('DELETE FROM loan_payments WHERE transfer_group_id = ?').run(tx.transfer_group_id);
+          } catch {}
+        } else {
+          this.db.prepare('UPDATE transactions SET is_deleted = 1 WHERE transfer_group_id = ?').run(tx.transfer_group_id);
+        }
+        if (tx.account_id) this.recalculateAccountBalance(tx.account_id);
+        if (tx.destination_account_id) this.recalculateAccountBalance(tx.destination_account_id);
+        if (tx.transfer_peer_account_id) this.recalculateAccountBalance(tx.transfer_peer_account_id);
+
+        for (const loanId of loanIdsToRecalc) {
+          this.recalculateLoanBalance(loanId, userId);
+        }
+
+        return { success: true, undoId: tx.transfer_group_id, isTransfer: true };
+      }
+
       if (permanent) {
-        this.db.prepare('DELETE FROM transactions WHERE transfer_group_id = ?').run(tx.transfer_group_id);
+        this.db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').run(id, userId);
         try {
-          this.db.prepare('DELETE FROM loan_payments WHERE transfer_group_id = ?').run(tx.transfer_group_id);
+          this.db.prepare('DELETE FROM loan_payments WHERE transaction_id = ?').run(id);
         } catch {}
       } else {
-        this.db.prepare('UPDATE transactions SET is_deleted = 1 WHERE transfer_group_id = ?').run(tx.transfer_group_id);
+        this.db.prepare('UPDATE transactions SET is_deleted = 1 WHERE id = ? AND user_id = ?').run(id, userId);
       }
-      if (tx.account_id) this.recalculateAccountBalance(tx.account_id);
-      if (tx.destination_account_id) this.recalculateAccountBalance(tx.destination_account_id);
-      if (tx.transfer_peer_account_id) this.recalculateAccountBalance(tx.transfer_peer_account_id);
+
+      this.recalculateAccountBalance(tx.account_id);
 
       for (const loanId of loanIdsToRecalc) {
         this.recalculateLoanBalance(loanId, userId);
       }
 
-      return { success: true, undoId: tx.transfer_group_id, isTransfer: true };
-    }
-
-    if (permanent) {
-      this.db.prepare('DELETE FROM transactions WHERE id = ? AND user_id = ?').run(id, userId);
-      try {
-        this.db.prepare('DELETE FROM loan_payments WHERE transaction_id = ?').run(id);
-      } catch {}
-    } else {
-      this.db.prepare('UPDATE transactions SET is_deleted = 1 WHERE id = ? AND user_id = ?').run(id, userId);
-    }
-
-    this.recalculateAccountBalance(tx.account_id);
-
-    for (const loanId of loanIdsToRecalc) {
-      this.recalculateLoanBalance(loanId, userId);
-    }
-
-    return { success: true, undoId: id, isTransfer: false };
+      return { success: true, undoId: id, isTransfer: false };
+    });
   }
 
   restoreTransaction(idOrGroupId: string, userId: string) {
@@ -1377,24 +1369,25 @@ export class FinanceService {
       }
     } catch {}
 
-    this.db.prepare(`
-      UPDATE transactions SET is_deleted = 0 
-      WHERE user_id = ? AND (id = ? OR transfer_group_id = ?)
-    `).run(userId, idOrGroupId, idOrGroupId);
+    inTransaction(this.db, () => {
+      this.db.prepare(`
+        UPDATE transactions SET is_deleted = 0 
+        WHERE user_id = ? AND (id = ? OR transfer_group_id = ?)
+      `).run(userId, idOrGroupId, idOrGroupId);
 
-    // Recalculate accounts
-    const accounts = this.db.prepare(`
-      SELECT DISTINCT account_id FROM transactions WHERE id = ? OR transfer_group_id = ?
-    `).all(idOrGroupId, idOrGroupId) as any[];
+      // Recalculate accounts
+      const accounts = this.db.prepare(`
+        SELECT DISTINCT account_id FROM transactions WHERE id = ? OR transfer_group_id = ?
+      `).all(idOrGroupId, idOrGroupId) as any[];
 
-    for (const a of accounts) {
-      this.recalculateAccountBalance(a.account_id);
-    }
+      for (const a of accounts) {
+        this.recalculateAccountBalance(a.account_id);
+      }
 
-    for (const loanId of loanIdsToRecalc) {
-      this.recalculateLoanBalance(loanId, userId);
-    }
-
+      for (const loanId of loanIdsToRecalc) {
+        this.recalculateLoanBalance(loanId, userId);
+      }
+    });
     return { restored: true };
   }
 
@@ -1647,48 +1640,50 @@ export class FinanceService {
     if (!goal) throw new NotFoundError('Goal not found');
     assertMinorUnits(addAmount, 'Contribution');
 
-    if (sourceAccountId) {
-      this.requireAccount(sourceAccountId, userId, 'Source account');
+    if (sourceAccountId) this.requireAccount(sourceAccountId, userId, 'Source account');
 
-      // Find or create 'Savings' category for user
-      let savingsCat = this.db.prepare(`
-        SELECT id FROM categories 
-        WHERE user_id = ? AND (LOWER(name) LIKE '%savings%' OR LOWER(name) LIKE '%goal%')
-        ORDER BY parent_id ASC LIMIT 1
-      `).get(userId) as any;
+    return inTransaction(this.db, () => {
+      if (sourceAccountId) {
+        // Find or create 'Savings' category for user
+        let savingsCat = this.db.prepare(`
+          SELECT id FROM categories 
+          WHERE user_id = ? AND (LOWER(name) LIKE '%savings%' OR LOWER(name) LIKE '%goal%')
+          ORDER BY parent_id ASC LIMIT 1
+        `).get(userId) as any;
 
-      if (!savingsCat) {
-        const catId = `cat_savings_${userId}`;
-        this.db.prepare(`
-          INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
-          VALUES (?, ?, 'Savings & Goals', 'expense', 'piggy-bank', '#06B6D4', 8)
-        `).run(catId, userId);
-        savingsCat = { id: catId };
+        if (!savingsCat) {
+          const catId = `cat_savings_${userId}`;
+          this.db.prepare(`
+            INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
+            VALUES (?, ?, 'Savings & Goals', 'expense', 'piggy-bank', '#06B6D4', 8)
+          `).run(catId, userId);
+          savingsCat = { id: catId };
+        }
+
+        // Record transaction so it becomes visible in transactions feed and analytics!
+        this.createTransaction({
+          userId,
+          accountId: sourceAccountId,
+          type: 'expense',
+          amount: addAmount,
+          categoryId: savingsCat?.id,
+          date: new Date().toISOString().substring(0, 10),
+          merchantName: `Goal: ${goal.name}`,
+          notes: `Contribution towards goal "${goal.name}"`,
+        });
       }
 
-      // Record transaction so it becomes visible in transactions feed and analytics!
-      this.createTransaction({
-        userId,
-        accountId: sourceAccountId,
-        type: 'expense',
-        amount: addAmount,
-        categoryId: savingsCat?.id,
-        date: new Date().toISOString().substring(0, 10),
-        merchantName: `Goal: ${goal.name}`,
-        notes: `Contribution towards goal "${goal.name}"`,
-      });
-    }
+      const newAmount = goal.current_amount + addAmount;
+      const status = newAmount >= goal.target_amount ? 'completed' : goal.status;
 
-    const newAmount = goal.current_amount + addAmount;
-    const status = newAmount >= goal.target_amount ? 'completed' : goal.status;
+      this.db.prepare(`
+        UPDATE goals 
+        SET current_amount = ?, status = ?
+        WHERE id = ? AND user_id = ?
+      `).run(newAmount, status, id, userId);
 
-    this.db.prepare(`
-      UPDATE goals 
-      SET current_amount = ?, status = ?
-      WHERE id = ? AND user_id = ?
-    `).run(newAmount, status, id, userId);
-
-    return { success: true, currentAmount: newAmount, status };
+      return { success: true, currentAmount: newAmount, status };
+    });
   }
 
   updateGoalContribution(id: string, userId: string, addAmount: number) {
@@ -1831,8 +1826,6 @@ export class FinanceService {
     if (data.lastPaidDate) assertISODate(data.lastPaidDate, 'Last paid date');
     this.requireAccount(data.accountId, data.userId);
     this.requireCategory(data.categoryId, data.userId);
-    // Checked before the subscription is saved, because its payment is posted after it
-    if (data.alreadyPaid) this.requireFunds(data.userId, [{ accountId: data.accountId, change: -data.amount }]);
     const id = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const autoDeduct = data.autoDeduct !== false ? 1 : 0;
     const frequency = data.billingFrequency || 'monthly';
@@ -1846,56 +1839,57 @@ export class FinanceService {
       nextDate = this.computeNextBillingDate(data.nextBillingDate, frequency);
     }
 
-    this.db.prepare(`
-      INSERT INTO subscriptions (
-        id, user_id, name, amount, billing_frequency,
-        next_billing_date, account_id, category_id, notes,
-        auto_deduct, last_paid_date, payment_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      data.userId,
-      data.name,
-      data.amount,
-      frequency,
-      nextDate,
-      data.accountId,
-      data.categoryId || null,
-      data.notes || '',
-      autoDeduct,
-      lastPaidDate,
-      paymentStatus
-    );
+    inTransaction(this.db, () => {
+      this.db.prepare(`
+        INSERT INTO subscriptions (
+          id, user_id, name, amount, billing_frequency,
+          next_billing_date, account_id, category_id, notes,
+          auto_deduct, last_paid_date, payment_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        data.userId,
+        data.name,
+        data.amount,
+        frequency,
+        nextDate,
+        data.accountId,
+        data.categoryId || null,
+        data.notes || '',
+        autoDeduct,
+        lastPaidDate,
+        paymentStatus
+      );
 
-    // If user marked as already paid for the current cycle, create the corresponding expense transaction!
-    if (data.alreadyPaid) {
-      let catId = data.categoryId;
-      if (!catId) {
-        const subCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND (name LIKE '%subscription%' OR name LIKE '%bills%') LIMIT 1").get(data.userId) as { id: string } | undefined;
-        if (!subCat) {
-          const newCatId = `cat_sub_${data.userId}`;
-          this.db.prepare(`
-            INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
-            VALUES (?, ?, 'Subscriptions & Bills', 'expense', 'repeat', '#6366F1', 9)
-          `).run(newCatId, data.userId);
-          catId = newCatId;
-        } else {
-          catId = subCat.id;
+      // If user marked as already paid for the current cycle, create the corresponding expense transaction!
+      if (data.alreadyPaid) {
+        let catId = data.categoryId;
+        if (!catId) {
+          const subCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND (name LIKE '%subscription%' OR name LIKE '%bills%') LIMIT 1").get(data.userId) as { id: string } | undefined;
+          if (!subCat) {
+            const newCatId = `cat_sub_${data.userId}`;
+            this.db.prepare(`
+              INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
+              VALUES (?, ?, 'Subscriptions & Bills', 'expense', 'repeat', '#6366F1', 9)
+            `).run(newCatId, data.userId);
+            catId = newCatId;
+          } else {
+            catId = subCat.id;
+          }
         }
+
+        this.createTransaction({
+          userId: data.userId,
+          accountId: data.accountId,
+          type: 'expense',
+          amount: data.amount,
+          categoryId: catId,
+          date: lastPaidDate!,
+          merchantName: data.name,
+          notes: `Subscription payment for ${data.name}`,
+        });
       }
-
-      this.createTransaction({
-        userId: data.userId,
-        accountId: data.accountId,
-        type: 'expense',
-        amount: data.amount,
-        categoryId: catId,
-        date: lastPaidDate!,
-        merchantName: data.name,
-        notes: `Subscription payment for ${data.name}`,
-      });
-    }
-
+    });
     return id;
   }
 
@@ -1911,43 +1905,45 @@ export class FinanceService {
     const paidDate = data.paidDate || new Date().toISOString().substring(0, 10);
     const accountId = data.accountId || sub.account_id;
 
-    let catId = sub.category_id;
-    if (!catId) {
-      const subCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND (name LIKE '%subscription%' OR name LIKE '%bills%') LIMIT 1").get(data.userId) as { id: string } | undefined;
-      if (!subCat) {
-        const newCatId = `cat_sub_${data.userId}`;
-        this.db.prepare(`
-          INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
-          VALUES (?, ?, 'Subscriptions & Bills', 'expense', 'repeat', '#6366F1', 9)
-        `).run(newCatId, data.userId);
-        catId = newCatId;
-      } else {
-        catId = subCat.id;
+    return inTransaction(this.db, () => {
+      let catId = sub.category_id;
+      if (!catId) {
+        const subCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND (name LIKE '%subscription%' OR name LIKE '%bills%') LIMIT 1").get(data.userId) as { id: string } | undefined;
+        if (!subCat) {
+          const newCatId = `cat_sub_${data.userId}`;
+          this.db.prepare(`
+            INSERT OR IGNORE INTO categories (id, user_id, name, type, icon, color, sort_order)
+            VALUES (?, ?, 'Subscriptions & Bills', 'expense', 'repeat', '#6366F1', 9)
+          `).run(newCatId, data.userId);
+          catId = newCatId;
+        } else {
+          catId = subCat.id;
+        }
       }
-    }
 
-    const tx = this.createTransaction({
-      userId: data.userId,
-      accountId,
-      type: 'expense',
-      amount: sub.amount,
-      categoryId: catId,
-      date: paidDate,
-      merchantName: sub.name,
-      notes: `Subscription payment for ${sub.name}`,
+      const tx = this.createTransaction({
+        userId: data.userId,
+        accountId,
+        type: 'expense',
+        amount: sub.amount,
+        categoryId: catId,
+        date: paidDate,
+        merchantName: sub.name,
+        notes: `Subscription payment for ${sub.name}`,
+      });
+
+      const nextDate = this.computeNextBillingDate(sub.next_billing_date || paidDate, sub.billing_frequency);
+
+      this.db.prepare(`
+        UPDATE subscriptions
+        SET last_paid_date = ?,
+            next_billing_date = ?,
+            payment_status = 'paid'
+        WHERE id = ? AND user_id = ?
+      `).run(paidDate, nextDate, sub.id, data.userId);
+
+      return { success: true, transactionId: tx.id, nextBillingDate: nextDate };
     });
-
-    const nextDate = this.computeNextBillingDate(sub.next_billing_date || paidDate, sub.billing_frequency);
-
-    this.db.prepare(`
-      UPDATE subscriptions
-      SET last_paid_date = ?,
-          next_billing_date = ?,
-          payment_status = 'paid'
-      WHERE id = ? AND user_id = ?
-    `).run(paidDate, nextDate, sub.id, data.userId);
-
-    return { success: true, transactionId: tx.id, nextBillingDate: nextDate };
   }
 
   snoozeSubscription(data: {
@@ -2314,84 +2310,59 @@ export class FinanceService {
     const paymentDate = params.date || new Date().toISOString().substring(0, 10);
     const notes = `Installment payment for ${isEmi ? 'Purchase EMI' : 'Loan'} "${loan.name}" (Principal: ₹${Math.round(principalComponent / 100)}, Interest: ₹${Math.round(interestComponent / 100)})`;
 
-    let txId = '';
-    let transferGroupId: string | null = null;
-
+    const common = { userId: params.userId, accountId: params.accountId, amount: paymentAmount, date: paymentDate, notes, loanId: params.loanId };
+    const tags = ['loan-repayment', 'emi'];
     const linkedAccount = loan.account_id ? this.getAccountById(loan.account_id, params.userId) : null;
-    const isTransfer = Boolean(linkedAccount && linkedAccount.id !== params.accountId);
+    let savePayment: ReturnType<FinanceService['prepareTransaction']>;
 
-    if (isTransfer) {
-      const isCc = linkedAccount?.type === 'credit_card';
-      const tags = ['loan-repayment', 'emi'];
-      if (isCc) tags.push('cc-repayment');
-
-      const transferResult = this.createTransaction({
-        userId: params.userId,
-        accountId: params.accountId, // Source account (e.g. Bank)
-        destinationAccountId: loan.account_id, // Target account (e.g. Credit Card / Loan)
-        type: 'transfer',
-        amount: paymentAmount,
-        date: paymentDate,
-        notes,
-        tags,
-        loanId: params.loanId,
-      });
-
-      transferGroupId = transferResult.transferGroupId;
-      txId = transferResult.id;
+    if (linkedAccount && linkedAccount.id !== params.accountId) {
+      // From another account (e.g. Bank) to the one the loan is on (e.g. Credit Card / Loan)
+      if (linkedAccount.type === 'credit_card') tags.push('cc-repayment');
+      savePayment = this.prepareTransaction({ ...common, type: 'transfer', destinationAccountId: loan.account_id, tags });
     } else {
       // Find a relevant category for EMI payments
       let emiCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND (name LIKE '%loan%' OR name LIKE '%emi%' OR name LIKE '%debt%') LIMIT 1").get(params.userId) as any;
       if (!emiCat) {
         emiCat = this.db.prepare("SELECT id FROM categories WHERE user_id = ? AND type = 'expense' LIMIT 1").get(params.userId) as any;
       }
-
-      const payment = this.createTransaction({
-        userId: params.userId,
-        accountId: params.accountId,
-        type: 'expense',
-        amount: paymentAmount,
-        date: paymentDate,
-        merchantName: txName,
-        categoryId: emiCat?.id,
-        notes,
-        tags: ['loan-repayment', 'emi'],
-        loanId: params.loanId,
-      });
-      txId = payment.id;
+      savePayment = this.prepareTransaction({ ...common, type: 'expense', merchantName: txName, categoryId: emiCat?.id, tags });
     }
 
-    // Record into loan_payments table
-    const paymentRecordId = `lp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    this.db.prepare(`
-      INSERT INTO loan_payments (
-        id, loan_id, user_id, transaction_id, transfer_group_id,
-        amount, principal_paid, interest_paid, payment_date
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      paymentRecordId,
-      params.loanId,
-      params.userId,
-      txId,
-      transferGroupId,
-      paymentAmount,
-      principalComponent,
-      interestComponent,
-      paymentDate
-    );
+    return inTransaction(this.db, () => {
+      const { id: txId, transferGroupId = null } = savePayment();
 
-    // Recalculate loan balance
-    const newOutstanding = this.recalculateLoanBalance(params.loanId, params.userId) ?? Math.max(0, loan.outstanding_principal - principalComponent);
+      // Record into loan_payments table
+      const paymentRecordId = `lp_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      this.db.prepare(`
+        INSERT INTO loan_payments (
+          id, loan_id, user_id, transaction_id, transfer_group_id,
+          amount, principal_paid, interest_paid, payment_date
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        paymentRecordId,
+        params.loanId,
+        params.userId,
+        txId,
+        transferGroupId,
+        paymentAmount,
+        principalComponent,
+        interestComponent,
+        paymentDate
+      );
 
-    return {
-      success: true,
-      transactionId: txId,
-      transferGroupId,
-      principalPaid: principalComponent,
-      interestPaid: interestComponent,
-      newOutstandingPrincipal: newOutstanding,
-      isFullyRepaid: newOutstanding === 0,
-    };
+      // Recalculate loan balance
+      const newOutstanding = this.recalculateLoanBalance(params.loanId, params.userId) ?? Math.max(0, loan.outstanding_principal - principalComponent);
+
+      return {
+        success: true,
+        transactionId: txId,
+        transferGroupId,
+        principalPaid: principalComponent,
+        interestPaid: interestComponent,
+        newOutstandingPrincipal: newOutstanding,
+        isFullyRepaid: newOutstanding === 0,
+      };
+    });
   }
 
   // --- RECONCILIATION ---
@@ -2416,35 +2387,37 @@ export class FinanceService {
     const account = this.requireAccount(data.accountId, data.userId);
     const id = `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     
-    // Mark specific transactions as reconciled
-    if (data.reconciledTransactionIds && data.reconciledTransactionIds.length > 0) {
-      const markStmt = this.db.prepare('UPDATE transactions SET reconciled = 1 WHERE id = ? AND user_id = ?');
-      for (const txId of data.reconciledTransactionIds) {
-        markStmt.run(txId, data.userId);
+    return inTransaction(this.db, () => {
+      // Mark specific transactions as reconciled
+      if (data.reconciledTransactionIds && data.reconciledTransactionIds.length > 0) {
+        const markStmt = this.db.prepare('UPDATE transactions SET reconciled = 1 WHERE id = ? AND user_id = ?');
+        for (const txId of data.reconciledTransactionIds) {
+          markStmt.run(txId, data.userId);
+        }
       }
-    }
 
-    const recordedBalance = account.current_balance;
-    const difference = recordedBalance - data.statementBalance;
-    const status = difference === 0 ? 'balanced' : 'discrepancy';
+      const recordedBalance = account.current_balance;
+      const difference = recordedBalance - data.statementBalance;
+      const status = difference === 0 ? 'balanced' : 'discrepancy';
 
-    this.db.prepare(`
-      INSERT INTO reconciliations (
-        id, user_id, account_id, statement_date, statement_balance,
-        reconciled_balance, difference, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      data.userId,
-      data.accountId,
-      data.statementDate,
-      data.statementBalance,
-      recordedBalance,
-      difference,
-      status
-    );
+      this.db.prepare(`
+        INSERT INTO reconciliations (
+          id, user_id, account_id, statement_date, statement_balance,
+          reconciled_balance, difference, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id,
+        data.userId,
+        data.accountId,
+        data.statementDate,
+        data.statementBalance,
+        recordedBalance,
+        difference,
+        status
+      );
 
-    return { id, status, difference, recordedBalance, statementBalance: data.statementBalance };
+      return { id, status, difference, recordedBalance, statementBalance: data.statementBalance };
+    });
   }
 
   // --- CASH FLOW FORECAST (30/60/90 DAYS) ---

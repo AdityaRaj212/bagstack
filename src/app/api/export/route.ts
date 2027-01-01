@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { getDb } from '@/lib/db';
+import { getDb, inTransaction } from '@/lib/db';
 import { FinanceService } from '@/lib/finance-service';
 
 export const runtime = 'nodejs';
@@ -105,9 +105,7 @@ export async function POST(req: Request) {
     const db = getDb();
     const { accounts, categories, transactions, budgets, goals, subscriptions, recurring, investments, loans } = backup.data;
 
-    // Restore inside transaction
-    db.exec('BEGIN TRANSACTION;');
-    try {
+    inTransaction(db, () => {
       if (Array.isArray(accounts)) {
         for (const a of accounts) {
           db.prepare(`
@@ -155,13 +153,8 @@ export async function POST(req: Request) {
             .run(s.id, user.id, s.name, s.amount, s.billing_frequency, s.next_billing_date, s.account_id, s.category_id);
         }
       }
-
-      db.exec('COMMIT;');
-      return NextResponse.json({ success: true, message: 'Backup restored successfully' });
-    } catch (e) {
-      db.exec('ROLLBACK;');
-      throw e;
-    }
+    });
+    return NextResponse.json({ success: true, message: 'Backup restored successfully' });
   } catch (error: any) {
     const status = error.message?.includes('Unauthorized') ? 401 : 500;
     return NextResponse.json({ error: error.message || 'Restore failed' }, { status });

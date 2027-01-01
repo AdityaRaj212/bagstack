@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { inTransaction } from '../db';
 import { FinanceService } from '../finance-service';
 import { InsufficientFundsError } from '../ledger-input';
 import type { LlmProvider } from './provider';
@@ -362,9 +363,8 @@ export class AiImportService {
         continue;
       }
 
-      let tx;
       try {
-        tx = this.finance.createTransaction({
+        const save = this.finance.prepareTransaction({
           userId,
           accountId: batch.account_id,
           type: row.direction === 'credit' ? 'income' : 'expense',
@@ -376,13 +376,16 @@ export class AiImportService {
           // A statement lists what already happened; a receipt is a purchase like one typed in by hand
           skipBalanceCheck: batch.source_kind === 'statement',
         });
+        // Together, so that a row can't be in the ledger and still be open to post again
+        inTransaction(this.db, () => {
+          this.db.prepare(`UPDATE ai_import_rows SET status = 'posted', transaction_id = ? WHERE id = ? AND user_id = ?`)
+            .run(save().id, rowId, userId);
+        });
       } catch (err) {
         if (!(err instanceof InsufficientFundsError)) throw err;
         refused.push({ rowId, reason: err.message });
         continue;
       }
-      this.db.prepare(`UPDATE ai_import_rows SET status = 'posted', transaction_id = ? WHERE id = ? AND user_id = ?`)
-        .run(tx?.id ?? null, rowId, userId);
       posted++;
     }
 
